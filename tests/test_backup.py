@@ -42,8 +42,9 @@ def test_full_backup_layout(env, settings):
         f"{L1}/steps/step_002.md", f"{L2}/steps/step_001.md", "videos/5002_720.mp4", "videos/5002_thumb.jpg",
     ]:
         assert (cd / rel).is_file(), rel
-    assert report.images == 3 and report.attachments == 1 and report.videos == 1  # cover, pic, thumb
-    assert report.files_downloaded == 5
+    assert report.images == 3 and report.attachments == 2 and report.videos == 1  # cover, pic, thumb; csv + subtitles
+    assert report.files_downloaded == 6
+    assert (cd / "videos/5002_ru.srt").is_file()
     assert "https://example.com/page" in report.external
     step_md = (cd / f"{L1}/steps/step_001.md").read_text(encoding="utf-8")
     assert "](../../../images/" in step_md and "](../../../attachments/" in step_md
@@ -217,7 +218,7 @@ def test_dry_run_writes_nothing(env, settings):
     assert fake.media_gets(session.calls) == []
     d = report.dry_run
     assert d["lessons"] == 2 and d["steps"] == 3 and d["videos_to_download"] == 1
-    assert d["files_to_download"] == 5 and d["video_seconds"] == 75
+    assert d["files_to_download"] == 6 and d["video_seconds"] == 75
     assert d["video_bytes_estimate"] == 15000  # measured from HEAD: 15000 bytes / 75 s * 75 s
 
 
@@ -302,3 +303,19 @@ def test_atomic_write_leaves_no_temp_files(tmp_path):
     atomic_write_text(target, "2")
     assert target.read_text() == "2"
     assert [p.name for p in target.parent.iterdir()] == ["f.txt"]
+
+
+def test_export_version_change_rerenders_without_media_requests(env, settings, monkeypatch):
+    manager, session, fake = env
+    fake.add_video_step()
+    manager.backup_course(10, BackupOptions())
+    monkeypatch.setattr("backup_manager.EXPORT_VERSION", 999)
+    monkeypatch.setattr("exporters.markdown.BLOCK_LABELS", {**__import__("exporters.markdown", fromlist=["x"]).BLOCK_LABELS, "code": "Задача (новый формат)"})
+    monkeypatch.setattr("backup_manager.BLOCK_LABELS", __import__("exporters.markdown", fromlist=["x"]).BLOCK_LABELS)
+    before = len(session.calls)
+    report = manager.backup_course(10, BackupOptions())
+    assert fake.media_gets(session.calls[before:]) == []
+    assert not any(c["url"] in fake.files for c in session.calls[before:])  # no probes either
+    assert f"{L1}/steps/step_002.md" in report.updated
+    assert "Задача (новый формат)" in (course_dir(settings) / f"{L1}/steps/step_002.md").read_text(encoding="utf-8")
+    assert Manifest.load(course_dir(settings)).data["export_version"] == 999

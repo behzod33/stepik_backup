@@ -109,7 +109,7 @@ class FakeStepik:
     def add_video_step(self) -> None:
         """Turn step 5002 into a video step with two qualities and a thumbnail."""
         self.steps[5002]["block"] = {
-            "name": "video", "text": "", "subtitle_files": [],
+            "name": "video", "text": "", "subtitle_files": [{"language": "ru", "url": "https://stepik.org/media/subtitles/42_ru.srt"}],
             "video": {"id": 42, "duration": 75, "thumbnail": "https://cdn.stepik.net/t.jpg",
                       "urls": [{"quality": "1080", "url": "https://cdn.stepik.net/v/1080.mp4"},
                                {"quality": "720", "url": "https://cdn.stepik.net/v/720.mp4"},
@@ -119,6 +119,7 @@ class FakeStepik:
         self.files["https://cdn.stepik.net/v/720.mp4"] = b"V720-" * 3000
         self.files["https://cdn.stepik.net/v/360.mp4"] = b"V360-" * 1000
         self.files["https://cdn.stepik.net/t.jpg"] = b"THUMB"
+        self.files["https://stepik.org/media/subtitles/42_ru.srt"] = "1\n00:00:01,500 --> 00:00:03,000\nПривет\n".encode()
 
     def media_gets(self, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Real downloads: GET requests to file URLs, excluding 1-byte size probes (``Range: bytes=0-0``)."""

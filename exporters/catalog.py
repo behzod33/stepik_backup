@@ -33,6 +33,12 @@ def _plain(text: str | None, limit: int = 200) -> str:
 def build_catalog(service: CourseService, scope: str = "all", check_access: bool = True, verbose: bool = True) -> list[dict[str, Any]]:
     """Collect API data for every course in the scope (read-only)."""
     user_courses = service.user_courses() if scope in ("enrolled", "all") else {}
+    teaching: set[int] = set()
+    if scope in ("teaching", "all"):
+        try:
+            teaching = set(service.teaching_course_ids())
+        except Exception as exc:  # noqa: BLE001 - category is informational
+            logger.warning("Курсы преподавателя не получены: %s", exc)
     courses = service.list_courses(scope)
     progresses = service.get_progresses([c.get("progress") for c in courses])
     authors = service.get_users(sorted({a for c in courses for a in (c.get("authors") or [])}))
@@ -61,6 +67,8 @@ def build_catalog(service: CourseService, scope: str = "all", check_access: bool
                 "enrolled": c["id"] in user_courses,
                 "archived": bool(uc.get("is_archived")),
                 "favorite": bool(uc.get("is_favorite")),
+                "pinned": bool(uc.get("is_pinned")),
+                "category": [name for name, on in (("записан", c["id"] in user_courses), ("преподаю", c["id"] in teaching)) if on],
                 "course_update_date": c.get("update_date"),
                 "progress": {
                     "passed": prog.get("n_steps_passed"),
@@ -205,7 +213,9 @@ def render_markdown(rows: list[dict[str, Any]], sort_key: str, desc: bool) -> st
             "",
             f"- Ссылка: {r['url']}",
             f"- Авторы: {', '.join(r.get('authors') or []) or '—'}; язык: {r.get('language') or '—'}"
-            f"{'; платный' if r.get('is_paid') else ''}{'; в архиве Stepik' if r.get('archived') else ''}",
+            f"{'; платный' if r.get('is_paid') else ''}{'; в архиве Stepik' if r.get('archived') else ''}"
+            f"{'; в избранном' if r.get('favorite') else ''}{'; закреплён' if r.get('pinned') else ''}",
+            f"- Категория: {', '.join(r.get('category') or []) or '—'}",
         ]
         if r.get("summary"):
             lines.append(f"- Описание: {r['summary']}")

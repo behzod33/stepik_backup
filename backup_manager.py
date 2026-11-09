@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from api_client import ApiError, StepikClient
 from config import Settings
@@ -302,10 +303,18 @@ class BackupManager:
             if options.want_attachments:
                 for url in found.files:
                     media.add(url, "attachment", source_updated=step.get("update_date"), check_remote=check_remote)
-                for sub in block.get("subtitle_files") or []:
-                    sub_url = sub if isinstance(sub, str) else (sub.get("url") or sub.get("file") or "")
-                    if sub_url:
-                        media.add(absolutize(sub_url, self.settings.base_url), "subtitle")
+            if options.want_video or options.want_attachments:
+                # subtitle_files is empty in every course checked so far; its item format is not
+                # confirmed by a real response, so both a plain URL and a dict are accepted.
+                for i, sub in enumerate(block.get("subtitle_files") or []):
+                    sub_url = sub if isinstance(sub, str) else str(sub.get("url") or sub.get("file") or "")
+                    if not sub_url:
+                        continue
+                    lang = "" if isinstance(sub, str) else str(sub.get("language") or sub.get("lang") or "")
+                    lang = translit_slug(lang or f"sub{i + 1}", 12)
+                    url = absolutize(sub_url, self.settings.base_url)
+                    suffix = Path(urlparse(url).path).suffix.lower() if Path(urlparse(url).path).suffix.lower() in (".srt", ".vtt") else ".srt"
+                    media.add(url, "subtitle", rel=f"videos/{sid}_{lang}{suffix}", keys=(f"step-sub:{sid}:{lang}",))
             for url in found.external:
                 report.add("external", url)
                 if not storage.dry_run:
