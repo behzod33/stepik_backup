@@ -1,4 +1,5 @@
-# CI: lint + types + tests on Windows and Ubuntu. Never calls the Stepik API and uses no secrets.
+# CI (раздел 15.12 ТЗ): ruff, ruff format, mypy, pytest на Windows и Ubuntu, Python 3.11 и 3.12.
+# Не обращается к Stepik API и не использует секреты.
 name: CI
 
 on:
@@ -19,18 +20,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # the history check needs all commits
+          fetch-depth: 0  # проверке истории нужны все коммиты
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - name: Install dependencies
-        run: python -m pip install -r requirements.txt
-      - name: Ruff
+      - name: Установка зависимостей
+        run: python -m pip install -r requirements-dev.txt
+      - name: ruff check
         run: python -m ruff check .
-      - name: Mypy
+      - name: ruff format --check
+        run: python -m ruff format --check .
+      - name: mypy
         run: python -m mypy .
-      - name: Pytest
+      - name: pytest
         run: python -m pytest -q
-      - name: No course materials or secrets in history
+      - name: Нет материалов курсов и секретов в истории
         run: python tools/check_secrets.py --history

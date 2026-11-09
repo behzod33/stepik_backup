@@ -1,0 +1,7 @@
+# Development tools: tests, linter, type checker.
+-r requirements.txt
+pytest>=8.0,<10
+httpx>=0.27,<1
+ruff>=0.6,<1
+mypy>=1.10,<3
+types-requests>=2.32,<3

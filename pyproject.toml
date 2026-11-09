@@ -4,30 +4,37 @@ version = "1.0.0"
 requires-python = ">=3.11"
 
 [tool.ruff]
-line-length = 140
+line-length = 120
 target-version = "py311"
-extend-exclude = ["web/static", ".venv", "courses", "data", "backups", "logs"]
+extend-include = ["*.ipynb"]
+extend-exclude = ["web/static", "courses", "data", "logs", "backups", "docs"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "BLE", "SIM", "PTH", "RUF"]
+select = ["E", "W", "F", "I", "N", "B", "UP", "SIM", "C90", "PL", "RUF", "T20", "ERA", "BLE", "S110"]
 ignore = [
-    "E501",    # long lines are handled by the formatter-free style; keep readable
-    "RUF001", "RUF002", "RUF003",  # Cyrillic text in strings/comments is intended
-    "SIM105",  # explicit try/except/pass is clearer in a few places
-    "B008",    # FastAPI-style defaults
-    "PTH105", "PTH101",  # TZ: atomic replace via os.replace; chmod on a path string
+    "PLR2004",                     # магические числа проверяются по 15.3.9 при ревью
+    "RUF001", "RUF002", "RUF003",  # кириллица в строках, docstring и комментариях — требование ТЗ (тексты на русском)
 ]
 
-[tool.ruff.lint.per-file-ignores]
-"tests/*" = ["PTH", "B017"]
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-branches = 12
+max-statements = 40
+max-nested-blocks = 3
+
+[tool.ruff.format]
+quote-style = "single"
+skip-magic-trailing-comma = false
 
 [tool.mypy]
 python_version = "3.11"
-ignore_missing_imports = true
+disallow_untyped_defs = true
 warn_unused_ignores = true
-no_implicit_optional = true
-check_untyped_defs = true
-exclude = ['[.]venv/', '^courses/', '^data/', '^web/static/', '^tests/']
+ignore_missing_imports = true
+exclude = ['^courses/', '^data/', '^web/static/']
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,145 +1,120 @@
-"""Application configuration loaded from environment / .env file."""
+"""Настройки проекта: константы модуля, прочитанные из .env при импорте (раздел 2 ТЗ).
 
-from __future__ import annotations
+Другие модули читают настройки только отсюда и не обращаются к os.environ.
+Неверное значение переменной не роняет импорт: ошибка попадает в CONFIG_ERRORS,
+а main.py завершает работу с кодом 2 и понятным сообщением.
+"""
 
 import os
-from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_VERSION = '1.0.0'
+load_dotenv(PROJECT_ROOT / '.env', override=False)
+
+CONFIG_ERRORS: list[str] = []
+
+DEFAULT_REDIRECT_URI = 'http://127.0.0.1:8765/callback'
+DEFAULT_DOWNLOAD_EXTENSIONS = (
+    'pdf,zip,rar,7z,tar,gz,ipynb,py,r,sql,csv,tsv,json,xml,txt,md,xlsx,xls,docx,doc,'
+    'pptx,ppt,odt,ods,png,jpg,jpeg,gif,svg,webp,mp3,wav,mp4,webm,srt,vtt,parquet'
+)
+LOG_LEVELS = ('DEBUG', 'INFO', 'WARNING', 'ERROR')
 
 
-class ConfigError(RuntimeError):
-    """Raised when required configuration is missing or invalid."""
+def read_env_str(name: str, default: str) -> str:
+    """Возвращает строковую переменную окружения без пробелов по краям или значение по умолчанию."""
+    value = os.environ.get(name, '').strip()
+    return value or default
 
 
-def _int_env(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
+def read_env_int(name: str, default: int, min_value: int, max_value: int) -> int:
+    """Возвращает целую переменную в допустимом диапазоне; при ошибке записывает её в CONFIG_ERRORS."""
+    raw_value = os.environ.get(name, '').strip()
+    if not raw_value:
         return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ConfigError(f"Переменная {name} должна быть целым числом, получено: {raw!r}") from exc
-
-
-def _float_env(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
+    is_number = raw_value.isdigit()
+    if not is_number or not min_value <= int(raw_value) <= max_value:
+        CONFIG_ERRORS.append(f'{name}={raw_value!r}: нужно целое число от {min_value} до {max_value}')
         return default
-    try:
-        return float(raw)
-    except ValueError as exc:
-        raise ConfigError(f"Переменная {name} должна быть числом, получено: {raw!r}") from exc
+    return int(raw_value)
 
 
-def _path_env(name: str, default: Path, *aliases: str) -> Path:
-    raw = os.getenv(name) or next((os.getenv(a) for a in aliases if os.getenv(a)), None)
-    if not raw:
+def read_env_choice(name: str, default: str, choices: tuple[str, ...]) -> str:
+    """Возвращает значение из списка допустимых; при ошибке записывает её в CONFIG_ERRORS."""
+    value = read_env_str(name, default).upper()
+    if value not in choices:
+        CONFIG_ERRORS.append(f'{name}={value!r}: допустимо {", ".join(choices)}')
         return default
-    path = Path(raw).expanduser()
-    return path if path.is_absolute() else PROJECT_ROOT / path
+    return value
 
 
-def parse_video_quality(value: str) -> int | str:
-    """Parse ``720``, ``720p``, ``best`` or ``worst``."""
-    raw = str(value).strip().lower().removesuffix("p")
-    if raw in ("best", "worst"):
-        return raw
-    if raw.isdigit() and int(raw) > 0:
-        return int(raw)
-    raise ConfigError(f"Качество видео должно быть числом (например 720), 'best' или 'worst', получено: {value!r}")
+def resolve_project_path(value: str) -> Path:
+    """Разрешает путь из .env: относительный — от корня проекта, абсолютный — как задал владелец."""
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return path
+    return PROJECT_ROOT / path
 
 
-def _redirect_uri() -> str:
-    """STEPIK_REDIRECT_URI, or the first of space-separated STEPIK_REDIRECT_URIS."""
-    single = (os.getenv("STEPIK_REDIRECT_URI") or "").strip()
-    if single:
-        return single
-    many = (os.getenv("STEPIK_REDIRECT_URIS") or "").split()
-    return many[0] if many else "http://127.0.0.1:8765/callback"
+def read_redirect_uri() -> str:
+    """Redirect URI под именем STEPIK_REDIRECT_URI или (как в существующем .env) STEPIK_REDIRECT_URIS."""
+    single_value = read_env_str('STEPIK_REDIRECT_URI', '')
+    if single_value:
+        return single_value
+    many_values = read_env_str('STEPIK_REDIRECT_URIS', '').split()
+    if many_values:
+        return many_values[0]
+    return DEFAULT_REDIRECT_URI
 
 
-@dataclass(frozen=True)
-class Settings:
-    """Runtime settings for the backup manager and the local site."""
-
-    client_id: str = ""
-    client_secret: str = field(default="", repr=False)
-    redirect_uri: str = "http://127.0.0.1:8765/callback"
-    base_url: str = "https://stepik.org"
-    backup_dir: Path = PROJECT_ROOT / "courses"
-    token_file: Path = PROJECT_ROOT / ".secrets" / "token.json"
-    log_dir: Path = PROJECT_ROOT / "logs"
-    data_dir: Path = PROJECT_ROOT / "data"
-    backups_dir: Path = PROJECT_ROOT / "backups"
-    catalog_dir: Path = PROJECT_ROOT
-    log_level: str = "INFO"
-    request_timeout: int = 30
-    max_retries: int = 5
-    requests_per_second: float = 5.0  # 0 = no limit (API requests only)
-    download_workers: int = 3
-    max_media_mb: int = 50
-    max_video_mb: int = 0  # 0 = no limit
-    min_free_space_mb: int = 1024  # reserve kept free on disk when downloading video
-    video_quality: int | str = 720  # number, "best" or "worst"
-    auth_timeout: int = 300
-
-    @property
-    def api_url(self) -> str:
-        """Base URL of the REST API."""
-        return f"{self.base_url.rstrip('/')}/api"
-
-    @property
-    def authorize_url(self) -> str:
-        """OAuth2 authorization endpoint."""
-        return f"{self.base_url.rstrip('/')}/oauth2/authorize/"
-
-    @property
-    def token_url(self) -> str:
-        """OAuth2 token endpoint."""
-        return f"{self.base_url.rstrip('/')}/oauth2/token/"
-
-    def require_oauth(self) -> None:
-        """Ensure OAuth client credentials are configured."""
-        missing = [
-            name
-            for name, value in (
-                ("STEPIK_CLIENT_ID", self.client_id),
-                ("STEPIK_CLIENT_SECRET", self.client_secret),
-            )
-            if not value
-        ]
-        if missing:
-            raise ConfigError(
-                "Не заданы переменные: " + ", ".join(missing) + ". Заполните файл .env (см. .env.example)."
-            )
+def read_video_quality() -> str:
+    """Качество видео: число (можно с 'p'), 'best' или 'worst'."""
+    value = read_env_str('VIDEO_QUALITY', '720').lower()
+    is_valid = value in ('best', 'worst') or value.removesuffix('p').isdigit()
+    if not is_valid:
+        CONFIG_ERRORS.append(f'VIDEO_QUALITY={value!r}: нужно число (720, 720p), best или worst')
+        return '720'
+    return value
 
 
-def load_settings(env_file: Path | None = None) -> Settings:
-    """Load settings from ``.env`` (if present) and the process environment."""
-    load_dotenv(env_file or PROJECT_ROOT / ".env", override=False)
-    return Settings(
-        client_id=os.getenv("STEPIK_CLIENT_ID", "").strip(),
-        client_secret=os.getenv("STEPIK_CLIENT_SECRET", "").strip(),
-        redirect_uri=_redirect_uri(),
-        base_url=os.getenv("STEPIK_BASE_URL", "https://stepik.org").strip(),
-        backup_dir=_path_env("COURSES_DIR", PROJECT_ROOT / "courses", "BACKUP_DIR"),
-        token_file=_path_env("TOKEN_FILE", PROJECT_ROOT / ".secrets" / "token.json"),
-        log_dir=_path_env("LOGS_DIR", PROJECT_ROOT / "logs", "LOG_DIR"),
-        data_dir=_path_env("DATA_DIR", PROJECT_ROOT / "data"),
-        backups_dir=_path_env("BACKUPS_DIR", PROJECT_ROOT / "backups"),
-        catalog_dir=_path_env("CATALOG_DIR", PROJECT_ROOT),
-        log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        request_timeout=_int_env("REQUEST_TIMEOUT", 30),
-        max_retries=_int_env("MAX_RETRIES", 5),
-        requests_per_second=_float_env("REQUESTS_PER_SECOND", 5.0),
-        download_workers=max(1, _int_env("DOWNLOAD_WORKERS", 3)),
-        max_media_mb=_int_env("MAX_MEDIA_MB", 50),
-        max_video_mb=_int_env("MAX_VIDEO_MB", 0),
-        min_free_space_mb=_int_env("MIN_FREE_SPACE_MB", 1024),
-        video_quality=parse_video_quality(os.getenv("VIDEO_QUALITY") or "720"),
-        auth_timeout=_int_env("AUTH_TIMEOUT", 300),
-    )
+def read_extensions() -> frozenset[str]:
+    """Расширения ссылок, которые считаются файлами (без точки, в нижнем регистре)."""
+    raw_value = read_env_str('DOWNLOAD_EXTENSIONS', DEFAULT_DOWNLOAD_EXTENSIONS)
+    extensions = [item.strip().lower().lstrip('.') for item in raw_value.split(',')]
+    return frozenset(item for item in extensions if item)
+
+
+STEPIK_CLIENT_ID = read_env_str('STEPIK_CLIENT_ID', '')
+STEPIK_CLIENT_SECRET = read_env_str('STEPIK_CLIENT_SECRET', '')
+STEPIK_REDIRECT_URI = read_redirect_uri()
+STEPIK_API_BASE = read_env_str('STEPIK_API_BASE', 'https://stepik.org').rstrip('/')
+
+COURSES_DIR = resolve_project_path(read_env_str('COURSES_DIR', 'courses'))
+DATA_DIR = resolve_project_path(read_env_str('DATA_DIR', 'data'))
+LOGS_DIR = resolve_project_path(read_env_str('LOGS_DIR', 'logs'))
+BACKUPS_DIR = resolve_project_path(read_env_str('BACKUPS_DIR', 'backups'))
+TOKEN_FILE = resolve_project_path(read_env_str('TOKEN_FILE', 'data/token.json'))
+LEGACY_TOKEN_FILE = PROJECT_ROOT / '.secrets' / 'token.json'
+CATALOG_DIR = PROJECT_ROOT
+
+VIDEO_QUALITY = read_video_quality()
+MAX_MEDIA_MB = read_env_int('MAX_MEDIA_MB', default=200, min_value=0, max_value=1_000_000)
+MAX_VIDEO_MB = read_env_int('MAX_VIDEO_MB', default=0, min_value=0, max_value=1_000_000)
+DOWNLOAD_WORKERS = read_env_int('DOWNLOAD_WORKERS', default=3, min_value=1, max_value=8)
+API_RPS = read_env_int('API_RPS', default=5, min_value=1, max_value=50)
+HTTP_CONNECT_TIMEOUT = read_env_int('HTTP_CONNECT_TIMEOUT', default=10, min_value=1, max_value=600)
+HTTP_READ_TIMEOUT = read_env_int('HTTP_READ_TIMEOUT', default=60, min_value=1, max_value=3600)
+HTTP_MAX_RETRIES = read_env_int('HTTP_MAX_RETRIES', default=5, min_value=0, max_value=20)
+CONFIRM_DOWNLOAD_GB = read_env_int('CONFIRM_DOWNLOAD_GB', default=20, min_value=0, max_value=1_000_000)
+DISK_RESERVE_GB = read_env_int('DISK_RESERVE_GB', default=2, min_value=0, max_value=1_000_000)
+DOWNLOAD_EXTENSIONS = read_extensions()
+
+WEB_HOST = read_env_str('WEB_HOST', '127.0.0.1')
+WEB_PORT = read_env_int('WEB_PORT', default=8000, min_value=1, max_value=65535)
+DB_BACKUPS_KEEP = read_env_int('DB_BACKUPS_KEEP', default=10, min_value=1, max_value=1000)
+LOG_LEVEL = read_env_choice('LOG_LEVEL', 'INFO', LOG_LEVELS)
+
+USER_AGENT = f'StepikBackupManager/{PROJECT_VERSION}'

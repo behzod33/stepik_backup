@@ -1,19 +1,15 @@
-"""Pre-commit guard: no secrets, course materials, media or local state in Git.
+"""Проверка индекса Git перед коммитом: нет секретов, материалов курсов, медиа и больших файлов (раздел 16.5 ТЗ).
 
-Usage:
-    python tools/check_secrets.py            # check the staged files (pre-commit hook mode)
-    python tools/check_secrets.py --lint     # + run ruff and mypy (used by the installed hook)
-    python tools/check_secrets.py --history  # scan the whole history for forbidden paths
+    python tools/check_secrets.py             # файлы в индексе (режим pre-commit)
+    python tools/check_secrets.py --history   # пути во всей истории (раздел 16.3, п. 5)
 
-Cross-platform: pure Python + the ``git`` executable, no shell.
+Кроссплатформенно: Python и исполняемый файл git, без shell.
 """
-
-from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -21,131 +17,152 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_FILE_BYTES = 5 * 1024 * 1024
-MEDIA_EXT = {".mp4", ".webm", ".srt", ".vtt", ".mov", ".m4v"}
-ALWAYS_FORBIDDEN = {".env", "COURSES.md", "COURSES.html", "catalog.json"}
-FORBIDDEN_DIRS_DEFAULT = ("courses", "data", "logs", "backups", ".secrets")
-SECRET_PATTERNS = [
-    # a literal value (quoted or .env-style), not an expression like `current.refresh_token`
-    re.compile(r"(client_secret|access_token|refresh_token)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_\-]{20,}(?=$|[\s\"',;])", re.IGNORECASE | re.MULTILINE),
-    re.compile(r"Bearer\s+[A-Za-z0-9_\-.]{20,}(?=$|[\s\"',;])", re.MULTILINE),
-]
-STEPIK_JSON_KEYS = ("steps", "lessons", "block")
+VENDOR_PREFIX = 'web/static/vendor/'
+FIXTURES_PREFIX = 'tests/fixtures/'
+MEDIA_EXTENSIONS = frozenset(['.mp4', '.webm', '.m4v', '.srt', '.vtt'])
+CATALOG_FILES = frozenset(['COURSES.md', 'COURSES.html', 'catalog.json', '.env'])
+DEFAULT_DIRS = {'COURSES_DIR': 'courses', 'DATA_DIR': 'data', 'LOGS_DIR': 'logs', 'BACKUPS_DIR': 'backups'}
+API_RESOURCE_KEYS = ('courses', 'sections', 'units', 'lessons', 'steps')
+SECRET_PATTERNS = (
+    re.compile(
+        r'(client_secret|access_token|refresh_token)["\']?\s*[:=]\s*["\']?[A-Za-z0-9_\-]{17,}(?=$|[\s"\',;])',
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    re.compile(r'Bearer [A-Za-z0-9_\-.]{20,}'),
+)
+
+BlobReader = Callable[[str], bytes | None]
 
 
-def _git(*args: str, cwd: Path = ROOT) -> bytes:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True).stdout
+def read_env_file(root: Path) -> dict[str, str]:
+    """Переменные из .env (если он есть) — для путей и значения STEPIK_CLIENT_SECRET."""
+    env_path = root / '.env'
+    values: dict[str, str] = {}
+    if not env_path.is_file():
+        return values
+    for line in env_path.read_text(encoding='utf-8', errors='ignore').splitlines():
+        key, separator, value = line.partition('=')
+        if separator and not key.strip().startswith('#'):
+            values[key.strip()] = value.strip().strip('"\'')
+    return values
 
 
-def _env_dirs(root: Path) -> list[str]:
-    """Forbidden top-level dirs, including COURSES_DIR / DATA_DIR / LOGS_DIR overrides from .env."""
-    dirs = list(FORBIDDEN_DIRS_DEFAULT)
-    env = root / ".env"
-    if env.is_file():
-        for line in env.read_text(encoding="utf-8", errors="ignore").splitlines():
-            key, _, value = line.partition("=")
-            if key.strip() in ("COURSES_DIR", "BACKUP_DIR", "DATA_DIR", "LOGS_DIR", "LOG_DIR", "BACKUPS_DIR") and value.strip():
-                candidate = Path(value.strip().strip("\"'"))
-                if not candidate.is_absolute():
-                    dirs.append(PurePosixPath(candidate.as_posix()).as_posix().strip("/"))
-    return dirs
+def forbidden_prefixes(env: dict[str, str]) -> list[str]:
+    """Папки с материалами курсов и локальным состоянием (относительно корня репозитория)."""
+    prefixes = []
+    for name, default in DEFAULT_DIRS.items():
+        value = env.get(name) or default
+        if not Path(value).is_absolute():
+            prefixes.append(PurePosixPath(Path(value).as_posix()).as_posix().strip('/'))
+    return prefixes
 
 
-def _looks_like_stepik_json(data: bytes) -> bool:
-    try:
-        obj = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return False
-    if isinstance(obj, dict):
-        if any(isinstance(obj.get(k), list) and obj[k] and isinstance(obj[k][0], dict) and "id" in obj[k][0] for k in ("steps", "lessons")):
-            return True
-        return "block" in obj and "id" in obj and "lesson" in obj
-    return False
-
-
-def check_paths(paths: list[str], read_blob: Callable[[str], bytes | None], root: Path = ROOT) -> list[str]:
-    """Return problems for the given repository paths; ``read_blob(path) -> bytes`` reads staged content."""
-    problems: list[str] = []
-    forbidden_dirs = _env_dirs(root)
+def find_problems(paths: list[str], read_blob: BlobReader, env: dict[str, str]) -> list[str]:
+    """Проблемы для файлов индекса по правилам 1–5 раздела 16.5."""
+    prefixes = forbidden_prefixes(env)
+    token_file = PurePosixPath(Path(env.get('TOKEN_FILE') or 'data/token.json').as_posix()).as_posix()
+    secret_value = env.get('STEPIK_CLIENT_SECRET', '')
+    problems = []
     for path in paths:
-        p = PurePosixPath(path)
-        name = p.name
-        if name in ALWAYS_FORBIDDEN or (name.startswith(".env") and name != ".env.example") or ".token" in name:
-            problems.append(f"{path}: секреты или каталог курсов не должны попадать в Git")
-            continue
-        if any(path == d or path.startswith(d + "/") for d in forbidden_dirs):
-            problems.append(f"{path}: файлы курсов / локальное состояние ({path.split('/')[0]}/) не хранятся в Git")
-            continue
-        if p.suffix.lower() in MEDIA_EXT:
-            problems.append(f"{path}: медиафайлы не хранятся в Git")
-            continue
-        data = read_blob(path)
-        if data is None:
-            continue
-        if len(data) > MAX_FILE_BYTES:
-            problems.append(f"{path}: файл больше 5 МБ")
-            continue
-        if p.suffix.lower() == ".json" and not path.startswith("tests/fixtures/") and _looks_like_stepik_json(data):
-            problems.append(f"{path}: похоже на ответ Stepik API (материалы курса) — допускается только в tests/fixtures/")
-            continue
-        text = data.decode("utf-8", errors="ignore")
-        for pattern in SECRET_PATTERNS:
-            match = pattern.search(text)
-            if match:
-                problems.append(f"{path}: строка, похожая на секрет ({match.group(0)[:18]}…)")
-                break
+        problem = check_path(path, prefixes, token_file)
+        if problem is None:
+            problem = check_content(path, read_blob(path), secret_value)
+        if problem:
+            problems.append(f'{path}: {problem}')
     return problems
 
 
-def staged_paths(root: Path = ROOT) -> list[str]:
-    """Added/modified files in the index."""
-    out = _git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z", cwd=root)
-    return [p for p in out.decode("utf-8").split("\0") if p]
+def check_path(path: str, prefixes: list[str], token_file: str) -> str | None:
+    """Правила 1–2: папки курсов и состояния, файлы каталога, .env, файл токенов, медиа."""
+    is_in_data_dir = any(path == prefix or path.startswith(f'{prefix}/') for prefix in prefixes)
+    if is_in_data_dir:
+        return 'материалы курсов и локальное состояние не хранятся в Git'
+    if PurePosixPath(path).name in CATALOG_FILES or path == token_file or path.startswith('.env.'):
+        is_example = path == '.env.example'
+        return None if is_example else 'секреты и каталог курсов не хранятся в Git'
+    if PurePosixPath(path).suffix.lower() in MEDIA_EXTENSIONS:
+        return 'медиафайлы не хранятся в Git'
+    return None
 
 
-def staged_blob(path: str, root: Path = ROOT) -> bytes | None:
-    """Content of a file as staged in the index."""
-    try:
-        return _git("show", f":{path}", cwd=root)
-    except subprocess.CalledProcessError:
+def check_content(path: str, data: bytes | None, secret_value: str) -> str | None:
+    """Правила 3–5: размер, строки-секреты, JSON ответа Stepik API вне tests/fixtures/."""
+    if data is None:
         return None
+    is_vendor = path.startswith(VENDOR_PREFIX)
+    if len(data) > MAX_FILE_BYTES and not is_vendor:
+        return 'файл больше 5 МБ'
+    text = data.decode('utf-8', errors='ignore')
+    if secret_value and secret_value in text:
+        return 'содержит значение STEPIK_CLIENT_SECRET'
+    for pattern in SECRET_PATTERNS:
+        if pattern.search(text):
+            return 'строка, похожая на токен или секрет'
+    is_api_json = path.endswith('.json') and not path.startswith(FIXTURES_PREFIX) and looks_like_api_response(text)
+    return 'похоже на ответ Stepik API (материалы курса)' if is_api_json else None
 
 
-def history_problems(root: Path = ROOT) -> list[str]:
-    """Forbidden paths anywhere in the history (names only, content is not scanned)."""
-    out = _git("log", "--all", "--name-only", "--pretty=format:", cwd=root).decode("utf-8")
-    paths = sorted({line.strip() for line in out.splitlines() if line.strip()})
-    return check_paths(paths, lambda _p: None, root)
+def looks_like_api_response(text: str) -> bool:
+    """JSON с ключом meta и одним из courses/sections/units/lessons/steps — структура ответа API."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and 'meta' in data and any(key in data for key in API_RESOURCE_KEYS)
 
 
-def run_linters(root: Path = ROOT) -> int:
-    """ruff + mypy with the project's interpreter."""
-    code = 0
-    for args in (["-m", "ruff", "check", "."], ["-m", "mypy", "."]):
-        result = subprocess.run([sys.executable, *args], cwd=root, check=False)
-        code = code or result.returncode
-    return code
+def run_git(root: Path, arguments: list[str]) -> bytes:
+    """git с аргументами; исключение, если git завершился с ошибкой."""
+    git_path = shutil.which('git')
+    if git_path is None:
+        raise FileNotFoundError('git не установлен')
+    return subprocess.run([git_path, *arguments], cwd=root, check=True, capture_output=True).stdout
+
+
+def staged_paths(root: Path) -> list[str]:
+    """Добавленные и изменённые файлы индекса."""
+    output = run_git(root, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'])
+    return [path for path in output.decode('utf-8').split('\0') if path]
+
+
+def read_staged(root: Path) -> BlobReader:
+    """Функция чтения содержимого файла из индекса."""
+
+    def read(path: str) -> bytes | None:
+        try:
+            return run_git(root, ['show', f':{path}'])
+        except subprocess.CalledProcessError:
+            return None
+
+    return read
+
+
+def history_paths(root: Path) -> list[str]:
+    """Все пути, встречавшиеся в истории."""
+    output = run_git(root, ['log', '--all', '--name-only', '--pretty=format:']).decode('utf-8')
+    return sorted({line.strip() for line in output.splitlines() if line.strip()})
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--lint", action="store_true", help="also run ruff and mypy")
-    parser.add_argument("--history", action="store_true", help="scan the whole history for forbidden paths")
-    parser.add_argument("--root", default=os.environ.get("CHECK_SECRETS_ROOT"), help=argparse.SUPPRESS)
+    """Код 0 — проблем нет, 1 — найдены запрещённые файлы или секреты."""
+    parser = argparse.ArgumentParser(description='Проверка секретов и материалов курсов в Git')
+    parser.add_argument('--history', action='store_true', help='проверить пути во всей истории')
+    parser.add_argument('--root', default=str(ROOT), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    root = Path(args.root).resolve() if args.root else ROOT
-    problems = history_problems(root) if args.history else check_paths(staged_paths(root), lambda p: staged_blob(p, root), root)
-    if problems:
-        print("Коммит отклонён: в индексе запрещённые файлы или секреты:", file=sys.stderr)
-        for item in problems:
-            print("  - " + item, file=sys.stderr)
-        print("Исключить из индекса без удаления с диска: git rm -r --cached <путь>", file=sys.stderr)
-        return 1
-    if args.lint and run_linters(root) != 0:
-        print("Коммит отклонён: ruff или mypy нашли ошибки.", file=sys.stderr)
-        return 1
-    return 0
+    root = Path(args.root).resolve()
+    env = read_env_file(root)
+    if args.history:
+        problems = find_problems(history_paths(root), lambda path: None, env)
+    else:
+        problems = find_problems(staged_paths(root), read_staged(root), env)
+    if not problems:
+        return 0
+    sys.stderr.write('Коммит отклонён: в индексе запрещённые файлы или секреты:\n')
+    for problem in problems:
+        sys.stderr.write(f'  - {problem}\n')
+    sys.stderr.write('Убрать файл из индекса, не удаляя с диска: git rm -r --cached <путь>\n')
+    return 1
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     sys.exit(main())

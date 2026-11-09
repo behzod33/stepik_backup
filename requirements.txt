@@ -1,23 +1,11 @@
-# Pinned, cross-platform PyPI packages (Windows / Linux / macOS). Why each one: README → «Зависимости».
-
-# Stepik API, OAuth, configuration
-requests==2.34.2
-python-dotenv==1.2.4
-# HTML parsing, Markdown export
-beautifulsoup4==4.15.0
-markdownify==1.2.3
-# download progress bar
-tqdm==4.70.1
-# local learning site
-fastapi==0.162.2
-uvicorn==0.54.0
-Jinja2==3.1.6
-nh3==0.3.7
-Markdown==3.11.3
-
-# --- development: tests, linters ---
-pytest==9.2.0
-httpx==0.28.1
-ruff==0.17.4
-mypy==2.4.1
-types-requests==2.33.0.20261030
+# Runtime dependencies (TZ 1.4): cross-platform PyPI packages, compatible updates within the major version.
+requests>=2.32,<3
+python-dotenv>=1.0,<2
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+jinja2>=3.1,<4
+nh3>=0.2,<1
+markdownify>=1.1,<2
+markdown-it-py>=3.0,<5
+tqdm>=4.66,<5
+beautifulsoup4>=4.12,<5

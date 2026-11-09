@@ -1,36 +1,45 @@
-# --- secrets ---
+# Секреты
 .env
 .env.*
 !.env.example
-*.token*
-.secrets/
 
-# --- downloaded courses and everything derived from them (never in Git) ---
+# Загруженные курсы и всё, что из них получено
 courses/
 COURSES.md
 COURSES.html
 catalog.json
 *.mp4
 *.webm
+*.m4v
 *.srt
 *.vtt
 
-# --- local state ---
+# Локальное состояние
 data/
 logs/
 backups/
 *.part
-*.bak
 *.tmp
+*.bak
+*.bak[0-9]*
+*.broken-*
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# IDE и ОС
 .vscode/
 .idea/
 .stepik/
 .DS_Store
 Thumbs.db
+desktop.ini
+
+# Дополнения: файл токенов старого формата (до ТЗ)
+.secrets/
