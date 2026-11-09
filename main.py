@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import logging
 import shutil
 import sys
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from api_client import ApiError, NotAuthorizedError, StepikClient
@@ -16,10 +19,12 @@ from auth import GRANT_CHOICES, AuthError, StepikAuth
 from backup_manager import FORMATS, BackupManager, BackupOptions
 from config import ConfigError, Settings, load_settings, parse_video_quality
 from core.course_service import SCOPES, CourseService
+from core.git_guard import tracked_data_files, unignored_data_dirs
 from core.sync_service import SyncService, find_local_courses
 from exporters.catalog import SORT_KEYS, apply_local, build_catalog, refresh_local_catalog, write_catalog
 from storage.manifest import SyncReport
-from utils import atomic_write_json, setup_logging
+from utils import atomic_write_json, read_json, setup_logging
+from web.store import Store, backup_database, export_progress, import_progress
 
 logger = logging.getLogger("stepik_backup")
 
@@ -98,6 +103,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Локальный учебный сайт")
     serve.add_argument("--host", default="127.0.0.1", help="По умолчанию только этот компьютер; 0.0.0.0 — доступ из сети")
     serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--dev", action="store_true", help="Включить Swagger UI (/docs) — грузит JS с CDN")
+
+    export_p = sub.add_parser("export-progress", help="Экспорт прогресса и заметок сайта в JSON")
+    export_p.add_argument("--out", default=None, help="Файл (по умолчанию backups/progress_<время>.json)")
+    import_p = sub.add_parser("import-progress", help="Импорт прогресса и заметок (объединение, побеждает более новая запись)")
+    import_p.add_argument("file")
     return parser
 
 
@@ -316,8 +327,24 @@ def cmd_info(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def _git_guard(settings: Settings) -> bool:
+    """Refuse to download into a folder that Git would track (course content must stay out of Git)."""
+    problems = unignored_data_dirs(settings)
+    if problems:
+        print("ОСТАНОВЛЕНО: эти папки/файлы внутри репозитория не игнорируются Git, курсы могли бы попасть в коммит:")
+        for rel in problems:
+            print(f"  {rel}")
+        print("Добавьте в .gitignore строки:\n  " + "\n  ".join(problems))
+        return False
+    return True
+
+
 def cmd_status(settings: Settings, args: argparse.Namespace) -> int:
     """Show local archive status."""
+    tracked = tracked_data_files(settings)
+    if tracked:
+        print(f"ВНИМАНИЕ: Git отслеживает {len(tracked)} файл(ов) курсов/локального состояния, например: {tracked[0]}")
+        print("Исключить из индекса без удаления с диска: git rm -r --cached " + " ".join(sorted({t.split('/')[0] for t in tracked})))
     rows = SyncService(BackupManager(settings, StepikClient(settings))).status()
     if not rows:
         print(f"Локальных копий нет в {settings.backup_dir}")
@@ -380,17 +407,51 @@ def cmd_serve(settings: Settings, args: argparse.Namespace) -> int:
             f"ВНИМАНИЕ: сайт будет доступен всем устройствам вашей сети ({args.host}:{args.port}). "
             "Авторизации нет — используйте только в доверенной домашней сети."
         )
+    copy = backup_database(settings.data_dir / "learning.db", settings.backups_dir)
+    if copy:
+        print(f"Копия базы сайта: {copy} (хранятся последние 10)")
+    if args.dev:
+        print("Режим разработки: Swagger UI на /docs (загружает JS/CSS с CDN).")
     print(f"Сайт: http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}/  (Ctrl+C — остановить)")
-    uvicorn.run(create_app(settings), host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(create_app(settings, dev=args.dev), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def cmd_export_progress(settings: Settings, args: argparse.Namespace) -> int:
+    """Export site progress, notes and positions to JSON."""
+    out = Path(args.out) if args.out else settings.backups_dir / f"progress_{time.strftime('%Y%m%d_%H%M%S')}.json"
+    data = export_progress(Store(settings.data_dir / "learning.db"))
+    atomic_write_json(out, data)
+    print(f"Экспортировано: шагов {len(data['progress'])}, заметок {len(data['notes'])}, позиций видео {len(data['video_positions'])} → {out}")
+    return 0
+
+
+def cmd_import_progress(settings: Settings, args: argparse.Namespace) -> int:
+    """Merge an exported progress file into the site database."""
+    data = read_json(Path(args.file), default=None)
+    if not isinstance(data, dict):
+        raise ConfigError(f"Не удалось прочитать JSON: {args.file}")
+    counts = import_progress(Store(settings.data_dir / "learning.db"), data)
+    print("Импортировано (новые или более свежие записи): " + ", ".join(f"{k} {v}" for k, v in counts.items()))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point."""
+    """CLI entry point. ``sync`` without a terminal (cron / Task Scheduler) writes only to the log."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
+    if args.command == "sync" and not sys.stdout.isatty():
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = _main(args)
+        logging.getLogger("stepik_backup.sync").info("Результат sync (без терминала), код %s:\n%s", code, buffer.getvalue().strip())
+        return code
+    return _main(args)
+
+
+def _main(args: argparse.Namespace) -> int:
     try:
         settings = load_settings()
         setup_logging(settings.log_dir, settings.log_level, verbose=args.verbose)
@@ -401,6 +462,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_courses(settings, args)
         if args.command in ("catalog", "check"):
             return cmd_catalog(settings, args)
+        if args.command in ("backup", "backup-all", "sync") and not getattr(args, "dry_run", False) and not _git_guard(settings):
+            return 2
         if args.command == "backup":
             return _run_backups(settings, args, list(dict.fromkeys(args.course_id)), "backup")
         if args.command == "backup-all":
@@ -423,10 +486,16 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_info(settings, args)
         if args.command == "serve":
             return cmd_serve(settings, args)
+        if args.command == "export-progress":
+            return cmd_export_progress(settings, args)
+        if args.command == "import-progress":
+            return cmd_import_progress(settings, args)
     except (ConfigError, AuthError, NotAuthorizedError) as exc:
+        logger.error("Ошибка (%s): %s", args.command, exc)
         print(f"Ошибка: {exc}", file=sys.stderr)
         return 2
     except ApiError as exc:
+        logger.error("Ошибка API (%s): %s", args.command, exc)
         print(f"Ошибка API: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

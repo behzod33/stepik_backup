@@ -181,3 +181,60 @@ class Store:
                 (fts_query, limit),
             ).fetchall()
         return [dict(r) for r in rows]
+
+
+# --- export / import (data/learning.db is not in Git) ----------------------------------
+_TABLES = {
+    "progress": ("step_id", ["step_id", "course_id", "lesson_id", "done", "updated"]),
+    "notes": ("step_id", ["step_id", "course_id", "text", "updated"]),
+    "positions": ("course_id", ["course_id", "lesson_id", "step_pos", "updated"]),
+    "video_positions": ("step_id", ["step_id", "seconds", "updated"]),
+}
+EXPORT_FORMAT = "stepik-backup-progress/1"
+
+
+def export_progress(store: Store) -> dict[str, Any]:
+    """Progress, notes / own answers, course positions and video positions as JSON-ready data."""
+    data: dict[str, Any] = {"format": EXPORT_FORMAT, "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    with store._conn() as conn:
+        for table, (_key, cols) in _TABLES.items():
+            data[table] = [dict(zip(cols, row, strict=True)) for row in conn.execute(f"SELECT {', '.join(cols)} FROM {table}")]
+    return data
+
+
+def import_progress(store: Store, data: dict[str, Any]) -> dict[str, int]:
+    """Merge exported data: existing records are kept unless the imported one is newer."""
+    if data.get("format") != EXPORT_FORMAT:
+        raise ValueError("Неизвестный формат файла прогресса")
+    counts: dict[str, int] = {}
+    with store._conn() as conn:
+        for table, (key, cols) in _TABLES.items():
+            n = 0
+            for row in data.get(table) or []:
+                if not all(c in row for c in cols):
+                    continue
+                current = conn.execute(f"SELECT updated FROM {table} WHERE {key}=?", (row[key],)).fetchone()
+                if current is None or float(row["updated"]) > float(current[0]):
+                    placeholders = ", ".join("?" for _ in cols)
+                    conn.execute(f"INSERT OR REPLACE INTO {table} ({', '.join(cols)}) VALUES ({placeholders})", [row[c] for c in cols])
+                    n += 1
+            counts[table] = n
+    return counts
+
+
+def backup_database(db_path: Path, backups_dir: Path, keep: int = 10) -> Path | None:
+    """Consistent copy of learning.db (SQLite backup API) into ``backups/``; keeps the last ``keep``."""
+    if not db_path.is_file():
+        return None
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    target = backups_dir / f"learning_{time.strftime('%Y%m%d_%H%M%S')}.db"
+    src = sqlite3.connect(db_path)
+    dst = sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    for old in sorted(backups_dir.glob("learning_*.db"))[:-keep]:
+        old.unlink(missing_ok=True)
+    return target

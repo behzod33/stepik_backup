@@ -100,3 +100,20 @@ def test_safe_names_are_bounded_and_portable() -> None:
     assert len(slugify("x" * 500)) <= 40
     for name in (translit_slug("Тест?"), slugify("a:b*c")):
         assert not any(ch in name for ch in '<>:"/\\|?*')
+
+
+def test_runtime_guard_detects_unignored_data_dir(repo: Path) -> None:
+    from dataclasses import replace
+
+    from config import Settings
+    from core.git_guard import tracked_data_files, unignored_data_dirs
+
+    base = replace(Settings(), backup_dir=repo / "courses", data_dir=repo / "data", log_dir=repo / "logs",
+                   backups_dir=repo / "backups", catalog_dir=repo)
+    assert unignored_data_dirs(base, repo) == []
+    custom = replace(base, backup_dir=repo / "my_archive")
+    assert unignored_data_dirs(custom, repo) == ["my_archive/"]
+    (repo / "courses" / "1_a").mkdir(parents=True)
+    (repo / "courses" / "1_a" / "course.json").write_text("{}", encoding="utf-8")
+    git(repo, "add", "-f", "courses/1_a/course.json")
+    assert tracked_data_files(base, repo) == ["courses/1_a/course.json"]
