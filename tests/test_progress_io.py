@@ -1,51 +1,169 @@
-"""Export / import of site progress and learning.db backups."""
+"""Тесты прогресса (раздел 15.10, строка «Прогресс»): экспорт и импорт, объединение по updated_at, копии learning.db."""
 
-from __future__ import annotations
-
-import time
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
-from web.store import Store, backup_database, export_progress, import_progress
+from tests import web_fixtures as archive
+from web import store
+from web.db import (
+    PROGRESS_TABLES,
+    SCHEMA_VERSION,
+    backup_database,
+    export_progress,
+    import_progress,
+    open_db,
+    rebuild_search_index,
+)
+
+COURSE = archive.COURSE_ID
+OLD_TIME = '2025-01-01T00:00:00.000000Z'
+NEW_TIME = '2026-01-01T00:00:00.000000Z'
+OLD_SCHEMA = (
+    'CREATE TABLE progress (step_id INTEGER PRIMARY KEY, course_id INTEGER NOT NULL, lesson_id INTEGER NOT NULL, '
+    'done INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL)',
+    'CREATE TABLE notes (step_id INTEGER PRIMARY KEY, course_id INTEGER NOT NULL, text TEXT NOT NULL, '
+    'updated REAL NOT NULL)',
+    'CREATE TABLE positions (course_id INTEGER PRIMARY KEY, lesson_id INTEGER NOT NULL, step_pos INTEGER NOT NULL, '
+    'updated REAL NOT NULL)',
+    'CREATE TABLE video_positions (step_id INTEGER PRIMARY KEY, seconds REAL NOT NULL, updated REAL NOT NULL)',
+    'CREATE TABLE index_state (course_id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)',
+)
 
 
-def test_export_import_merge_keeps_newer(tmp_path):
-    a = Store(tmp_path / "a.db")
-    a.set_done(10, 500, 5000, True)
-    a.set_note(10, 5000, "старая заметка")
-    a.set_video_position(5002, 12.0)
-    a.set_position(10, 500, 2)
-    exported = export_progress(a)
-    assert exported["format"].startswith("stepik-backup-progress") and len(exported["notes"]) == 1
-
-    b = Store(tmp_path / "b.db")
-    time.sleep(0.01)
-    b.set_note(10, 5000, "новая заметка")  # newer locally → must survive the import
-    b.set_done(10, 500, 5001, True)
-    counts = import_progress(b, exported)
-    assert b.get_note(5000) == "новая заметка"
-    assert b.done_steps(10) == {5000, 5001}
-    assert b.get_video_position(5002) == 12.0 and b.get_position(10) == (500, 2)
-    assert counts["notes"] == 0 and counts["progress"] == 1
-
-    exported["notes"][0]["updated"] = time.time() + 100  # imported record is newer → replaces
-    import_progress(b, exported)
-    assert b.get_note(5000) == "старая заметка"
+def fill_database(db_path: Path) -> None:
+    """Заполняет все таблицы прогресса по одной записи."""
+    with closing(open_db(db_path)) as connection:
+        connection.row_factory = sqlite3.Row
+        store.save_step_passed(connection, archive.TEXT_STEP_ID, COURSE, True)
+        store.save_step_text(connection, 'notes', archive.TEXT_STEP_ID, COURSE, 'заметка')
+        store.save_step_text(connection, 'answers', archive.CODE_STEP_ID, COURSE, 'ответ')
+        store.save_video_position(connection, archive.VIDEO_STEP_ID, COURSE, 12.5)
+        store.save_last_viewed(connection, COURSE, archive.VIDEO_STEP_ID)
 
 
-def test_import_rejects_unknown_format(tmp_path):
-    with pytest.raises(ValueError):
-        import_progress(Store(tmp_path / "x.db"), {"format": "something-else"})
+def build_export(note_text: str, updated_at: str) -> dict[str, object]:
+    """Файл экспорта с одной заметкой."""
+    note = {'step_id': archive.TEXT_STEP_ID, 'course_id': COURSE, 'text': note_text, 'updated_at': updated_at}
+    return {'format': 1, 'exported_at': updated_at, 'tables': {'notes': [note]}}
 
 
-def test_backup_database_keeps_last_10(tmp_path):
-    db = tmp_path / "learning.db"
-    Store(db).set_note(1, 1, "x")
-    backups = tmp_path / "backups"
-    for i in range(12):
-        (backups / f"learning_20000101_0000{i:02d}.db").parent.mkdir(exist_ok=True)
-        (backups / f"learning_20000101_0000{i:02d}.db").write_bytes(b"old")
-    copy = backup_database(db, backups)
-    assert copy is not None and Store(copy).get_note(1) == "x"
-    assert len(list(backups.glob("learning_*.db"))) == 10
-    assert copy in list(backups.glob("learning_*.db"))
+def read_note(db_path: Path) -> str:
+    """Текст заметки к текстовому шагу."""
+    with closing(open_db(db_path)) as connection:
+        connection.row_factory = sqlite3.Row
+        return store.get_step_text(connection, 'notes', archive.TEXT_STEP_ID)[0]
+
+
+def test_export_then_import_into_empty_db_gives_same_data(tmp_path: Path) -> None:
+    source = tmp_path / 'source.db'
+    target = tmp_path / 'target.db'
+    fill_database(source)
+    exported = export_progress(source)
+
+    counts = import_progress(target, exported)
+
+    assert export_progress(target)['tables'] == exported['tables']
+    assert counts == {'added': len(PROGRESS_TABLES), 'updated': 0, 'skipped': 0}
+
+
+def test_export_has_format_and_all_progress_tables(tmp_path: Path) -> None:
+    fill_database(tmp_path / 'learning.db')
+
+    exported = export_progress(tmp_path / 'learning.db')
+
+    assert exported['format'] == 1
+    assert 'exported_at' in exported
+    assert set(exported['tables']) == set(PROGRESS_TABLES)
+
+
+def test_import_replaces_record_only_when_newer(tmp_path: Path) -> None:
+    db_path = tmp_path / 'learning.db'
+    import_progress(db_path, build_export('исходная', OLD_TIME))
+
+    newer_counts = import_progress(db_path, build_export('новее', NEW_TIME))
+    older_counts = import_progress(db_path, build_export('старее', OLD_TIME))
+
+    assert newer_counts == {'added': 0, 'updated': 1, 'skipped': 0}
+    assert older_counts == {'added': 0, 'updated': 0, 'skipped': 1}
+    assert read_note(db_path) == 'новее'
+
+
+def test_import_keeps_records_missing_in_file(tmp_path: Path) -> None:
+    db_path = tmp_path / 'learning.db'
+    fill_database(db_path)
+
+    import_progress(db_path, {'format': 1, 'exported_at': NEW_TIME, 'tables': {'notes': []}})
+
+    assert read_note(db_path) == 'заметка'
+    assert len(export_progress(db_path)['tables']['step_progress']) == 1
+
+
+def test_import_rejects_unknown_format(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match='формат'):
+        import_progress(tmp_path / 'learning.db', {'format': 'other', 'tables': {}})
+
+
+def test_backup_rotation_keeps_last_copies(tmp_path: Path) -> None:
+    db_path = tmp_path / 'learning.db'
+    fill_database(db_path)
+    backups_dir = tmp_path / 'backups'
+    backups_dir.mkdir()
+    for index in range(5):
+        (backups_dir / f'learning_20000101-00000{index}.db').write_bytes(b'old')
+    unrelated_file = backups_dir / 'progress_20000101-000000.json'
+    unrelated_file.write_text('{}', encoding='utf-8')
+
+    copy_path = backup_database(db_path, backups_dir, keep=3)
+
+    remaining = sorted(path.name for path in backups_dir.glob('learning_*.db'))
+    assert copy_path is not None
+    assert len(remaining) == 3
+    assert copy_path.name in remaining
+    assert unrelated_file.exists()
+    assert read_note(copy_path) == 'заметка'
+
+
+def test_backup_of_missing_database_returns_none(tmp_path: Path) -> None:
+    assert backup_database(tmp_path / 'absent.db', tmp_path / 'backups', keep=3) is None
+
+
+def test_open_db_uses_wal_and_schema_version(tmp_path: Path) -> None:
+    with closing(open_db(tmp_path / 'learning.db')) as connection:
+        journal_mode = connection.execute('PRAGMA journal_mode').fetchone()[0]
+        version = connection.execute('PRAGMA user_version').fetchone()[0]
+
+    assert journal_mode == 'wal'
+    assert version == SCHEMA_VERSION
+
+
+def test_old_schema_is_migrated_without_losing_data(tmp_path: Path) -> None:
+    db_path = tmp_path / 'learning.db'
+    with closing(sqlite3.connect(db_path)) as connection, connection:
+        for statement in OLD_SCHEMA:
+            connection.execute(statement)
+        connection.execute('INSERT INTO progress VALUES (?, ?, ?, 1, 1700000000.0)', (5, COURSE, 7))
+        connection.execute("INSERT INTO notes VALUES (5, ?, 'старая заметка', 1700000000.0)", (COURSE,))
+        connection.execute('INSERT INTO video_positions VALUES (5, 33.0, 1700000000.0)')
+
+    tables = export_progress(db_path)['tables']
+
+    assert tables['step_progress'][0]['passed'] == 1
+    assert tables['notes'][0]['text'] == 'старая заметка'
+    assert tables['video_positions'][0]['course_id'] == COURSE
+    assert tables['step_progress'][0]['updated_at'].startswith('2023-11-14T22:13:20')
+
+
+def test_search_index_is_rebuilt_only_when_manifest_changes(tmp_path: Path) -> None:
+    courses_dir = archive.build_archive(tmp_path)
+    db_path = tmp_path / 'learning.db'
+
+    first_run = rebuild_search_index(db_path, courses_dir)
+    second_run = rebuild_search_index(db_path, courses_dir)
+    manifest_path = courses_dir / archive.COURSE_DIR_NAME / 'manifest.json'
+    manifest_path.write_text(manifest_path.read_text(encoding='utf-8') + ' ', encoding='utf-8')
+    third_run = rebuild_search_index(db_path, courses_dir)
+
+    assert (first_run, second_run, third_run) == (1, 0, 1)

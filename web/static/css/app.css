@@ -145,3 +145,16 @@ td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .nb-out { margin: 4px 0 0 0; border-left: 3px solid var(--line); padding-left: 10px; overflow-x: auto; }
 .nb-out pre { background: transparent; border: 0; padding: 4px 0; }
 .nb-error pre { color: var(--bad); }
+
+h4 { font-size: .95rem; margin: 1em 0 .3em; }
+.mine textarea { resize: vertical; }
+.nb-unsupported p { margin: 4px 0; }
+@media (max-width: 480px) {
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .search { order: 3; flex-basis: 100%; max-width: none; }
+  .container, .layout { padding: 12px; }
+  .step-head { flex-direction: column; gap: 4px; }
+  .pager .hint { display: none; }
+  .video-tools { flex-wrap: wrap; }
+  h1 { font-size: 1.35rem; }
+}

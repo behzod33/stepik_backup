@@ -1,27 +1,27 @@
 {% extends "base.html" %}
-{% block title %}{{ course.title }}{% endblock %}
+{% block title %}{{ summary.title }}{% endblock %}
 {% block content %}
-<nav class="crumbs"><a href="/">Мои курсы</a> / {{ course.title }}</nav>
+<nav class="crumbs"><a href="/">Мои курсы</a> / {{ summary.title }}</nav>
 <div class="course-head">
-  {% if cover %}<img class="course-cover" src="{{ cover }}" alt="">{% endif %}
+  {% if summary.cover_url %}<img class="course-cover" src="{{ summary.cover_url }}" alt="">{% endif %}
   <div>
-    <h1>{{ course.title }}</h1>
-    <p class="muted">{{ course.lessons|length }} уроков · {{ progress.total }} шагов · <a href="{{ course.course.canonical_url or 'https://stepik.org/course/' ~ course.id }}" rel="noopener noreferrer">Открыть на Stepik ↗</a></p>
-    <div class="bar"><span data-pct="{{ progress.pct }}"></span></div>
-    <p class="small">{{ progress.done }} / {{ progress.total }} шагов пройдено ({{ progress.pct }}%)</p>
-    <a class="btn btn-primary" href="/course/{{ course.id }}/continue">{% if position %}Продолжить с места остановки{% else %}Начать курс{% endif %}</a>
+    <h1>{{ summary.title }}</h1>
+    <p class="muted">{{ summary.lessons }} уроков · {{ summary.steps }} шагов{% if summary.access %} · доступ: {{ summary.access }}{% endif %} · <a href="{{ detail.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a></p>
+    <div class="bar"><span data-pct="{{ summary.percent }}"></span></div>
+    <p class="small">{{ summary.passed }} / {{ summary.steps }} шагов пройдено ({{ summary.percent }}%)</p>
+    {% if summary.continue_url %}<a class="btn btn-primary" href="{{ summary.continue_url }}">{% if summary.has_last_viewed %}Продолжить с места остановки{% else %}Начать курс{% endif %}</a>{% endif %}
   </div>
 </div>
 <div class="toc">
-{% for s in sections %}
+{% for section in detail.sections %}
   <section>
-    <h2>{{ s.position }}. {{ s.title }}</h2>
+    <h2>{{ section.position }}. {{ section.title }}</h2>
     <ol class="lessons">
-    {% for item in s.lessons %}
-      {% set l = item.lesson %}
-      <li class="{% if item.total and item.done == item.total %}is-done{% endif %}">
-        {% if item.available %}<a href="/course/{{ course.id }}/lesson/{{ l.id }}/step/1">{{ l.title }}</a>{% else %}<span class="muted">{{ l.title }} (не скачан)</span>{% endif %}
-        <span class="lesson-meta">{% if item.total and item.done == item.total %}✓ {% endif %}{{ item.done }}/{{ item.total }}</span>
+    {% for lesson in section.lessons %}
+      {% set is_done = lesson.total and lesson.passed == lesson.total %}
+      <li class="{% if is_done %}is-done{% endif %}">
+        {% if lesson.total %}<a href="{{ lesson.url }}">{{ lesson.title }}</a>{% else %}<span class="muted">{{ lesson.title }} (нет шагов)</span>{% endif %}
+        <span class="lesson-meta">{% if is_done %}✓ {% endif %}{{ lesson.passed }}/{{ lesson.total }}</span>
       </li>
     {% endfor %}
     </ol>

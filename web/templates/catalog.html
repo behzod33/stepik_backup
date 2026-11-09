@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Каталог{% endblock %}
 {% block content %}
-<h1>Все мои курсы</h1>
-{% if not data.courses %}
+<h1>Все доступные курсы</h1>
+{% if not courses %}
   <p class="muted">Каталог ещё не создан. Выполните <code>python main.py catalog</code>.</p>
 {% else %}
-  <p class="muted">Обновлено {{ data.generated_at[:16]|replace('T', ' ') }} · всего {{ data.summary.total }} · скачано {{ data.summary.downloaded }} · архив {{ data.summary.size_mb }} МБ</p>
+  <p class="muted">{% if summary.generated_at %}Обновлено {{ summary.generated_at[:16]|replace('T', ' ') }} · {% endif %}всего {{ summary.total or courses|length }} · загружено {{ summary.downloaded if summary.downloaded is not none else local_ids|length }}</p>
   <input type="search" id="table-filter" class="filter" placeholder="Фильтр…" aria-label="Фильтр">
   <div class="table-wrap">
   <table class="sortable" id="catalog">
@@ -14,18 +14,19 @@
       <th data-type="n">Прогресс, %</th><th>Доступ</th><th>Копия</th><th data-type="n">МБ</th>
     </tr></thead>
     <tbody>
-    {% for r in data.courses %}
+    {% for r in courses %}
+      {% set progress = r.progress or {} %}
       <tr>
         <td class="n">{{ r.id }}</td>
         <td>{% if r.id in local_ids %}<a href="/course/{{ r.id }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
-            · <a class="small" href="{{ r.url }}" rel="noopener noreferrer">Stepik ↗</a></td>
+            {% if r.url %}· <a class="small" href="{{ r.url }}" rel="noopener noreferrer">Stepik ↗</a>{% endif %}</td>
         <td class="small">{{ (r.authors or [])|join(', ') }}</td>
-        <td class="n">{{ r.lessons or 0 }}</td>
-        <td class="n">{{ r.steps or '' }}</td>
-        <td class="n" data-v="{{ r.progress.pct or 0 }}">{% if r.progress.total %}{{ r.progress.passed or 0 }}/{{ r.progress.total }} ({{ r.progress.pct }}%){% else %}—{% endif %}</td>
-        <td title="{{ r.access.note if r.access else '' }}">{{ r.access.status if r.access and r.access.status else '—' }}</td>
-        <td>{{ r.backup.state if r.backup else 'не скачан' }}</td>
-        <td class="n">{{ r.backup.size_mb if r.backup and r.backup.size_mb else '' }}</td>
+        <td class="n">{{ r.n_lessons or 0 }}</td>
+        <td class="n">{{ r.n_steps or '' }}</td>
+        <td class="n" data-v="{{ progress.percent or 0 }}">{% if progress.n_steps %}{{ progress.n_steps_passed or 0 }}/{{ progress.n_steps }} ({{ progress.percent or 0 }}%){% else %}—{% endif %}</td>
+        <td title="{{ r.access_reason or '' }}">{{ access_labels.get(r.access, r.access) if r.access else '—' }}</td>
+        <td>{{ backup_labels.get(r.backup_status, r.backup_status) if r.backup_status else ('загружен' if r.id in local_ids else 'не загружен') }}</td>
+        <td class="n" data-v="{{ r.size_bytes or 0 }}">{% if r.size_bytes %}{{ '%.1f'|format(r.size_bytes / 1048576) }}{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>

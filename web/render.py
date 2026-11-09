@@ -1,158 +1,119 @@
-"""Safe rendering of Stepik step content for the local site."""
-
-from __future__ import annotations
-
-import json
-from typing import Any
+"""Безопасный HTML шагов для сайта: локальные ссылки на медиа и санитизация nh3 (раздел 9.4 ТЗ)."""
 
 import nh3
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
-from exporters.markdown import BLOCK_LABELS, LANG_HINTS, absolutize, attr
-from web.archive import CourseData
+from web.archive import CourseArchive, build_media_url, is_linkable_url, resolve_stepik_url
 
-ALLOWED_TAGS = {
-    "a", "abbr", "b", "blockquote", "br", "caption", "code", "col", "colgroup", "dd", "del", "details", "div", "dl", "dt",
-    "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "ins", "kbd", "li", "mark", "ol",
-    "p", "pre", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "summary", "sup", "table", "tbody", "td",
-    "tfoot", "th", "thead", "tr", "u", "ul", "var", "math", "mi", "mn", "mo", "mrow", "msup", "msub", "mfrac", "msqrt",
-    "mtext", "mspace", "mtable", "mtr", "mtd", "semantics", "annotation",
+ALLOWED_TAGS = frozenset(
+    [
+        'a', 'abbr', 'b', 'blockquote', 'br', 'caption', 'code', 'col', 'colgroup', 'dd', 'del', 'details', 'div',
+        'dl', 'dt', 'em', 'figcaption', 'figure', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'ins', 'kbd',
+        'li', 'mark', 'ol', 'p', 'pre', 'q', 's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'summary',
+        'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul', 'var',
+    ],
+)  # fmt: skip
+ALLOWED_ATTRIBUTES = {
+    '*': {'class', 'title', 'lang', 'dir'},
+    'a': {'href'},
+    'img': {'src', 'alt', 'width', 'height'},
+    'td': {'colspan', 'rowspan', 'align'},
+    'th': {'colspan', 'rowspan', 'align', 'scope'},
+    'ol': {'start', 'type'},
 }
-ALLOWED_ATTRS = {
-    "*": {"class", "title", "lang", "dir"},
-    "a": {"href"},
-    "img": {"src", "alt", "width", "height"},
-    "td": {"colspan", "rowspan", "align"},
-    "th": {"colspan", "rowspan", "align", "scope"},
-    "ol": {"start", "type"},
-    "code": {"class"},
-    "pre": {"class"},
-    "span": {"class"},
-}
+ALLOWED_URL_SCHEMES = frozenset(['http', 'https', 'mailto', 'data'])
+# Содержимое этих тегов удаляется целиком, а не только сам тег
+REMOVED_CONTENT_TAGS = frozenset(['script', 'style'])
+EMBED_TAGS = ['iframe', 'embed', 'object']
+LINK_ATTRIBUTES = (('img', 'src'), ('a', 'href'), ('source', 'src'))
+NOTEBOOK_SUFFIX = '.ipynb'
+NOTEBOOK_KIND = 'attachment'
 
 
-def sanitize(html: str | None, course: CourseData, base_url: str = "https://stepik.org") -> str:
-    """Rewrite media links to local copies, turn embeds into links, strip scripts/styles/handlers."""
-    if not html:
-        return ""
-    soup = BeautifulSoup(html, "html.parser")
-    for frame in soup.find_all(["iframe", "embed", "object"]):
-        src = attr(frame, "src") or attr(frame, "data")
-        link = soup.new_tag("a", href=absolutize(src, base_url) if src else "#")
-        link.string = f"Внешний материал: {src}" if src else "Внешний материал"
-        p = soup.new_tag("p")
-        p.append(link)
-        frame.replace_with(p)
-    for tag, attr_name in (("img", "src"), ("a", "href")):
-        for node in soup.find_all(tag):
-            value = attr(node, attr_name)
-            if not value or value.startswith(("data:", "#", "mailto:")):
-                continue
-            absolute = absolutize(value, base_url)
-            node[attr_name] = course.media_url(absolute) or absolute
-    cleaned = nh3.clean(
-        str(soup),
-        tags=ALLOWED_TAGS,
-        attributes=ALLOWED_ATTRS,
-        url_schemes={"http", "https", "mailto"},
-        link_rel="noopener noreferrer",
+def sanitize_html(html: str) -> str:
+    """Очищает HTML по белому списку: без script, on*-атрибутов и javascript: ссылок."""
+    return nh3.clean(
+        html,
+        tags=set(ALLOWED_TAGS),
+        clean_content_tags=set(REMOVED_CONTENT_TAGS),
+        attributes={tag: set(names) for tag, names in ALLOWED_ATTRIBUTES.items()},
+        url_schemes=set(ALLOWED_URL_SCHEMES),
+        link_rel='noopener noreferrer',
         strip_comments=True,
     )
-    return cleaned
 
 
-def notebooks_in(html: str | None, course: CourseData, base_url: str = "https://stepik.org") -> list[dict[str, str]]:
-    """Downloaded ``.ipynb`` files linked from a step: viewer and download URLs."""
+def render_step_html(html: str | None, course: CourseArchive) -> str:
+    """HTML текста шага: ссылки на загруженные файлы — локальные, встраивания — ссылками, всё санитизировано."""
+    if not html:
+        return ''
+    soup = BeautifulSoup(html, 'html.parser')
+    _replace_embeds(soup)
+    _rewrite_media_links(soup, course)
+    return sanitize_html(str(soup))
+
+
+def find_notebook_links(html: str | None, course: CourseArchive) -> list[dict[str, str]]:
+    """Загруженные .ipynb-вложения, на которые ссылается текст шага: имя, просмотр, скачивание."""
     if not html:
         return []
-    found: dict[str, dict[str, str]] = {}
-    for node in BeautifulSoup(html, "html.parser").find_all("a"):
-        url = absolutize(attr(node, "href"), base_url)
-        rel = course.media.get(url)
-        if rel and rel.lower().endswith(".ipynb") and rel not in found:
-            found[rel] = {"name": node.get_text(" ", strip=True) or rel.rsplit("/", 1)[-1], "view": f"/course/{course.id}/notebook/{rel}", "download": f"/media/{course.id}/{rel}"}
-    return list(found.values())
-
-
-def _clean_inline(text: Any, course: CourseData) -> str:
-    return sanitize(str(text), course)
-
-
-def _choice_view(step: dict[str, Any], course: CourseData) -> dict[str, Any] | None:
-    attempts, submissions = step["_attempts"], step["_submissions"]
-    datasets = {a.get("id"): a.get("dataset") for a in attempts if a.get("dataset")}
-    ranked = sorted(submissions, key=lambda s: s.get("status") != "correct")
-    for sub in ranked:
-        choices = (sub.get("reply") or {}).get("choices")
-        ds = datasets.get(sub.get("attempt"))
-        if isinstance(choices, list) and isinstance(ds, dict) and len(ds.get("options") or []) == len(choices):
-            return {
-                "multiple": ds.get("is_multiple_choice"),
-                "options": [{"html": _clean_inline(o, course), "chosen": c} for o, c in zip(ds["options"], choices, strict=False)],
-                "status": sub.get("status"),
-            }
-    ds = next((d for d in datasets.values() if isinstance(d, dict) and d.get("options")), None)
-    if ds:
-        return {"multiple": ds.get("is_multiple_choice"), "options": [{"html": _clean_inline(o, course), "chosen": False} for o in ds["options"]], "status": None}
-    return None
-
-
-def step_view(step: dict[str, Any], course: CourseData, base_url: str = "https://stepik.org") -> dict[str, Any]:
-    """Template-ready representation of a step (all HTML sanitized)."""
-    block = step.get("block") or {}
-    name = block.get("name") or ""
-    options = block.get("options") or {}
-    view: dict[str, Any] = {
-        "id": step.get("id"),
-        "position": step.get("position"),
-        "type": name,
-        "label": BLOCK_LABELS.get(name, f"Тип «{name}»") if block else "Содержимое недоступно",
-        "locked": not block,
-        "html": sanitize(block.get("text"), course, base_url),
-        "stepik_url": f"{base_url}/lesson/{step.get('lesson')}/step/{step.get('position')}",
-        "update_date": step.get("update_date"),
-    }
-    video = block.get("video") or {}
-    if video:
-        sid = step.get("id")
-        view["video"] = {
-            "src": course.media_url(f"step-video:{sid}") or next((course.media_url(u.get("url")) for u in video.get("urls") or [] if course.media_url(u.get("url"))), None),
-            "poster": course.media_url(f"step-thumb:{sid}") or course.media_url(video.get("thumbnail")),
-            "duration": video.get("duration"),
-            "remote": [{"quality": u.get("quality"), "url": u.get("url")} for u in video.get("urls") or []],
-            "tracks": [
-                {"lang": key.rsplit(":", 1)[-1], "src": f"/subtitles/{course.id}/{rel}"}
-                for key, rel in sorted(course.media.items())
-                if key.startswith(f"step-sub:{sid}:")
-            ],
+    notebooks: dict[str, dict[str, str]] = {}
+    for node in BeautifulSoup(html, 'html.parser').find_all('a'):
+        relative_path = _find_notebook_path(_get_attribute(node, 'href'), course)
+        if relative_path is None or relative_path in notebooks:
+            continue
+        file_name = relative_path.rsplit('/', 1)[-1]
+        notebooks[relative_path] = {
+            'name': node.get_text(' ', strip=True) or file_name,
+            'view_url': f'/course/{course.course_id}/notebook/{relative_path}',
+            'download_url': f'/media/{course.course_id}/{relative_path}',
         }
-    if name == "code" or options.get("code_templates") or options.get("samples"):
-        view["code"] = {
-            "samples": [[*list(s), "", ""][:2] for s in options.get("samples") or []],
-            "templates": [{"lang": lang, "hl": LANG_HINTS.get(lang, ""), "code": code or ""} for lang, code in (options.get("code_templates") or {}).items()],
-            "limits": {k: options.get(k) for k in ("execution_time_limit", "execution_memory_limit") if options.get(k)},
-        }
-    if name == "choice":
-        view["choice"] = _choice_view(step, course)
-    view["notebooks"] = notebooks_in(block.get("text"), course, base_url)
-    datasets = [a.get("dataset") for a in step["_attempts"] if a.get("dataset")]
-    if name == "matching" and datasets and isinstance(datasets[0], dict):
-        view["pairs"] = [{"first": _clean_inline(p.get("first", ""), course), "second": _clean_inline(p.get("second", ""), course)} for p in datasets[0].get("pairs") or []]
-    if name == "sorting" and datasets and isinstance(datasets[0], dict):
-        view["sorting"] = [_clean_inline(o, course) for o in datasets[0].get("options") or []]
-    if name not in ("text", "video", "code", "choice") and block and (options or datasets):
-        view["raw"] = json.dumps({"options": options, "dataset": datasets[0] if datasets else None}, ensure_ascii=False, indent=2)
-    subs = []
-    for sub in step["_submissions"][:10]:
-        reply = sub.get("reply") or {}
-        subs.append(
-            {
-                "time": (sub.get("time") or "")[:16].replace("T", " "),
-                "status": sub.get("status"),
-                "code": reply.get("code") if isinstance(reply, dict) else None,
-                "lang": LANG_HINTS.get(reply.get("language", ""), "") if isinstance(reply, dict) else "",
-                "reply": None if isinstance(reply, dict) and "code" in reply else json.dumps(reply, ensure_ascii=False, indent=2),
-            }
-        )
-    view["submissions"] = subs
-    return view
+    return list(notebooks.values())
+
+
+def is_notebook_file(course: CourseArchive, relative_path: str) -> bool:
+    """True, если файл курса — загруженное вложение .ipynb (по записи манифеста)."""
+    record = course.manifest.get('files', {}).get(relative_path) or {}
+    is_attachment = record.get('kind') == NOTEBOOK_KIND
+    return is_attachment and relative_path.lower().endswith(NOTEBOOK_SUFFIX)
+
+
+def _replace_embeds(soup: BeautifulSoup) -> None:
+    """Заменяет iframe/embed/object ссылками: внешние встраивания сайт не загружает (работа офлайн)."""
+    for frame in soup.find_all(EMBED_TAGS):
+        source = _get_attribute(frame, 'src') or _get_attribute(frame, 'data')
+        paragraph = soup.new_tag('p')
+        link = soup.new_tag('a', href=source or '#')
+        link.string = f'Внешний материал: {source}' if source else 'Внешний материал'
+        paragraph.append(link)
+        frame.replace_with(paragraph)
+
+
+def _rewrite_media_links(soup: BeautifulSoup, course: CourseArchive) -> None:
+    """Ссылки на загруженные файлы ведут на /media/...; остальные остаются исходными (абсолютными)."""
+    for tag_name, attribute in LINK_ATTRIBUTES:
+        for node in soup.find_all(tag_name):
+            value = _get_attribute(node, attribute)
+            if not value or not is_linkable_url(value):
+                continue
+            local_url = build_media_url(course, value)
+            node[attribute] = local_url or resolve_stepik_url(value)
+
+
+def _find_notebook_path(href: str, course: CourseArchive) -> str | None:
+    """Путь загруженного .ipynb-вложения для ссылки или None."""
+    if not href or not is_linkable_url(href):
+        return None
+    local_url = build_media_url(course, href)
+    if local_url is None:
+        return None
+    relative_path = local_url.removeprefix(f'/media/{course.course_id}/')
+    return relative_path if is_notebook_file(course, relative_path) else None
+
+
+def _get_attribute(node: Tag, name: str) -> str:
+    """Значение атрибута тега строкой (BeautifulSoup может вернуть список)."""
+    value = node.get(name)
+    if isinstance(value, list):
+        return ' '.join(value)
+    return str(value or '')

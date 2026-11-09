@@ -1,1 +1,1 @@
-"""Local learning site (FastAPI)."""
+"""Локальный учебный сайт на FastAPI (раздел 9 ТЗ)."""

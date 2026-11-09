@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Мои курсы{% endblock %} · Stepik офлайн</title>
-<script src="/static/theme.js"></script>
+<script src="/static/js/theme.js"></script>
 <link rel="stylesheet" href="/static/vendor/highlight/github.min.css" id="hl-light">
 <link rel="stylesheet" href="/static/vendor/highlight/github-dark.min.css" id="hl-dark" disabled>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/css/app.css">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -19,7 +19,7 @@
   </form>
   <nav class="nav">
     <a href="/catalog">Каталог</a>
-    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Сменить тему" title="Светлая/тёмная тема">◐</button>
+    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Тема оформления" title="Тема: как в системе">◐</button>
   </nav>
 </header>
 <main class="{% block main_class %}container{% endblock %}">
@@ -28,6 +28,6 @@
 <script src="/static/vendor/highlight/highlight.min.js"></script>
 <script src="/static/vendor/katex/katex.min.js"></script>
 <script src="/static/vendor/katex/contrib/auto-render.min.js"></script>
-<script src="/static/app.js"></script>
+<script src="/static/js/app.js"></script>
 </body>
 </html>

@@ -1,1 +1,1 @@
-"""Site routers: HTML pages and JSON API."""
+"""Маршруты сайта: HTML-страницы, JSON API и медиафайлы."""

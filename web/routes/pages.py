@@ -1,152 +1,157 @@
-"""HTML pages (Jinja2, rendered on the server)."""
+"""HTML-страницы сайта (таблица 9.2 ТЗ): серверный рендеринг шаблонами Jinja2."""
 
-from __future__ import annotations
+import sqlite3
+from typing import Annotated, Any
 
-import html
-import re
-from typing import Any
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
-
-from utils import read_json
-from web.context import ctx
+from web import store
+from web.archive import CourseArchive, LessonEntry, find_lesson, find_step_in_lesson
+from web.deps import NOT_FOUND, TEMPLATES, ConnectionDep, PathsDep, get_paths, require_course
 from web.notebook import render_notebook
-from web.render import step_view
+from web.render import is_notebook_file
+from web.routes.media import resolve_media_path
+from web.step_view import STEP_TYPE_LABELS, build_step_view
+from web.views import (
+    ACCESS_LABELS,
+    BACKUP_STATUS_LABELS,
+    build_course_detail,
+    build_course_summary,
+    build_search_hits,
+    find_lesson_start_url,
+    find_passed_steps,
+    list_course_summaries,
+    read_access_statuses,
+    read_catalog,
+)
 
 router = APIRouter()
-_SRT_TIME = re.compile(r"(\d{2}:\d{2}:\d{2}),(\d{3})")
+
+SEARCH_PAGE_LIMIT = 50
+MAX_QUERY_LENGTH = 200
+REDIRECT_STATUS = 303
+UNPROCESSABLE = 422
 
 
-@router.get("/", response_class=HTMLResponse)
-def index(request: Request) -> Response:
-    """Cards of downloaded courses."""
-    c = ctx(request)
-    cards = []
-    for course in c.archive.courses():
-        cards.append(
-            {"course": course, "progress": c.progress(course), "cover": course.media_url(course.course.get("cover")),
-             "has_position": c.store.get_position(course.id) is not None}
-        )
-    catalog = read_json(c.settings.catalog_dir / "catalog.json", default=None)
-    return c.templates.TemplateResponse(request, "index.html", {"cards": cards, "catalog": catalog})
+@router.get('/', response_class=HTMLResponse)
+def index_page(request: Request, paths: PathsDep, connection: ConnectionDep) -> Response:
+    """Карточки загруженных курсов с прогрессом и фильтром по названию."""
+    summaries = list_course_summaries(connection, paths.courses_dir, paths.catalog_dir)
+    catalog = read_catalog(paths.catalog_dir)
+    context = {'courses': summaries, 'catalog_summary': catalog.get('summary') or {}}
+    return TEMPLATES.TemplateResponse(request, 'index.html', context)
 
 
-@router.get("/catalog", response_class=HTMLResponse)
-def catalog(request: Request) -> Response:
-    """All available courses (from catalog.json), sortable."""
-    c = ctx(request)
-    data = read_json(c.settings.catalog_dir / "catalog.json", default=None) or {}
-    return c.templates.TemplateResponse(request, "catalog.html", {"data": data, "local_ids": {x.id for x in c.archive.courses()}})
-
-
-@router.get("/course/{course_id}", response_class=HTMLResponse)
-def course_page(request: Request, course_id: int) -> Response:
-    """Table of contents with progress."""
-    c = ctx(request)
-    course = c.course(course_id)
-    prog = c.progress(course)
-    return c.templates.TemplateResponse(
-        request,
-        "course.html",
-        {"course": course, "sections": c.toc(course, prog["ids"]), "progress": prog,
-         "position": c.store.get_position(course_id), "cover": course.media_url(course.course.get("cover"))},
-    )
-
-
-@router.get("/course/{course_id}/continue")
-def continue_course(request: Request, course_id: int) -> RedirectResponse:
-    """Resume where the learner stopped."""
-    c = ctx(request)
-    url = c.continue_url(c.course(course_id))
-    if not url:
-        raise HTTPException(404, "В архиве нет уроков")
-    return RedirectResponse(url, status_code=303)
-
-
-@router.get("/course/{course_id}/lesson/{lesson_id}")
-def lesson_redirect(course_id: int, lesson_id: int) -> RedirectResponse:
-    """First step of a lesson."""
-    return RedirectResponse(f"/course/{course_id}/lesson/{lesson_id}/step/1", status_code=303)
-
-
-@router.get("/course/{course_id}/lesson/{lesson_id}/step/{pos}", response_class=HTMLResponse)
-def step_page(request: Request, course_id: int, lesson_id: int, pos: int) -> Response:
-    """A step with sidebar, navigation, progress and notes."""
-    c = ctx(request)
-    course = c.course(course_id)
-    lesson = c.lesson(course, lesson_id)
-    steps = c.archive.load_steps(lesson)
-    if not steps:
-        raise HTTPException(404, "В уроке нет сохранённых шагов (нужен формат json или both)")
-    pos = max(1, min(pos, len(steps)))
-    step = steps[pos - 1]
-    c.store.set_position(course_id, lesson_id, pos)
-    prev_url, next_url = c.neighbours(course, lesson, pos, len(steps))
-    context: dict[str, Any] = {
-        "course": course, "lesson": lesson, "steps": steps, "pos": pos, "step": step_view(step, course, c.settings.base_url),
-        "done_ids": c.progress(course)["ids"], "stepik_passed": course.stepik_passed(), "local_done": c.store.done_steps(course_id),
-        "note": c.store.get_note(step["id"]), "noted": c.store.noted_steps(course_id),
-        "video_pos": c.store.get_video_position(step["id"]), "prev_url": prev_url, "next_url": next_url,
-        "lesson_index": course.lessons.index(lesson) + 1, "lesson_count": len(course.lessons),
+@router.get('/catalog', response_class=HTMLResponse)
+def catalog_page(request: Request, paths: PathsDep, connection: ConnectionDep) -> Response:
+    """Каталог всех доступных курсов из catalog.json, включая незагруженные."""
+    catalog = read_catalog(paths.catalog_dir)
+    local_ids = {
+        summary.course_id for summary in list_course_summaries(connection, paths.courses_dir, paths.catalog_dir)
     }
-    return c.templates.TemplateResponse(request, "step.html", context)
+    context = {
+        'summary': catalog.get('summary') or {},
+        'courses': catalog.get('courses') or [],
+        'local_ids': local_ids,
+        'access_labels': ACCESS_LABELS,
+        'backup_labels': BACKUP_STATUS_LABELS,
+    }
+    return TEMPLATES.TemplateResponse(request, 'catalog.html', context)
 
 
-@router.get("/course/{course_id}/notebook/{path:path}", response_class=HTMLResponse)
-def notebook_page(request: Request, course_id: int, path: str) -> Response:
-    """Read-only Jupyter notebook view (code is never executed)."""
-    c = ctx(request)
-    course = c.course(course_id)
-    target = _safe_file(course.path, path)
-    if target.suffix.lower() != ".ipynb":
-        raise HTTPException(404)
+@router.get('/course/{course_id}', response_class=HTMLResponse)
+def course_page(request: Request, course_id: int, paths: PathsDep, connection: ConnectionDep) -> Response:
+    """Оглавление курса: модули → уроки, отметки пройденных, «Продолжить с места остановки»."""
+    course = require_course(paths, course_id)
+    access = read_access_statuses(paths.catalog_dir).get(course_id)
+    context = {
+        'summary': build_course_summary(connection, course, access),
+        'detail': build_course_detail(connection, course),
+    }
+    return TEMPLATES.TemplateResponse(request, 'course.html', context)
+
+
+@router.get('/course/{course_id}/lesson/{lesson_id}')
+def lesson_redirect(course_id: int, lesson_id: int, paths: PathsDep, connection: ConnectionDep) -> RedirectResponse:
+    """Перенаправляет на первый непройденный шаг урока (или на первый шаг)."""
+    course = require_course(paths, course_id)
+    url = find_lesson_start_url(connection, course, lesson_id)
+    if url is None:
+        raise HTTPException(NOT_FOUND, f'Урок {lesson_id} не найден в курсе {course_id}')
+    return RedirectResponse(url, status_code=REDIRECT_STATUS)
+
+
+@router.get('/course/{course_id}/lesson/{lesson_id}/step/{position}', response_class=HTMLResponse)
+def step_page(
+    request: Request,
+    course_id: int,
+    lesson_id: int,
+    position: int,
+    connection: ConnectionDep,
+) -> Response:
+    """Шаг: боковая панель урока, содержимое, навигация, отметка, заметка и «Мой ответ»."""
+    course = require_course(get_paths(request), course_id)
+    lesson = find_lesson(course, lesson_id)
+    step = find_step_in_lesson(lesson, position) if lesson is not None else None
+    if lesson is None or step is None:
+        raise HTTPException(NOT_FOUND, f'Шаг {position} урока {lesson_id} не найден')
+    context = {
+        'course': course,
+        'lesson': lesson,
+        'lesson_index': course.lessons.index(lesson) + 1,
+        'lesson_count': len(course.lessons),
+        'sidebar': _build_sidebar(connection, course, lesson),
+        'step': build_step_view(connection, course, lesson, step),
+    }
+    return TEMPLATES.TemplateResponse(request, 'step.html', context)
+
+
+@router.get('/course/{course_id}/notebook/{path:path}', response_class=HTMLResponse)
+def notebook_page(request: Request, course_id: int, path: str, paths: PathsDep) -> Response:
+    """Просмотр .ipynb-вложения без запуска кода; рядом ссылка на скачивание оригинала."""
+    course = require_course(paths, course_id)
+    target = resolve_media_path(course.course_dir, path)
+    relative_path = target.relative_to(course.course_dir.resolve()).as_posix() if target is not None else ''
+    if target is None or not is_notebook_file(course, relative_path):
+        raise HTTPException(NOT_FOUND, 'Ноутбук не найден')
     try:
-        nb = render_notebook(target)
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise HTTPException(422, f"Не удалось открыть ноутбук: {exc}") from exc
-    return c.templates.TemplateResponse(
-        request, "notebook.html", {"course": course, "nb": nb, "name": target.name, "download": f"/media/{course_id}/{path}"}
-    )
+        notebook = render_notebook(target)
+    except ValueError as error:
+        raise HTTPException(UNPROCESSABLE, f'Не удалось открыть ноутбук: {error}') from error
+    context = {
+        'course': course,
+        'notebook': notebook,
+        'name': target.name,
+        'download_url': f'/media/{course_id}/{relative_path}',
+    }
+    return TEMPLATES.TemplateResponse(request, 'notebook.html', context)
 
 
-@router.get("/search", response_class=HTMLResponse)
-def search(request: Request, q: str = "") -> Response:
-    """Full-text search page."""
-    c = ctx(request)
-    results = c.store.search(q) if q.strip() else []
-    for r in results:  # escape first, then turn FTS markers into <mark>
-        r["snip_html"] = html.escape(r["snip"]).replace("[[", "<mark>").replace("]]", "</mark>")
-    return c.templates.TemplateResponse(request, "search.html", {"q": q, "results": results})
+@router.get('/search', response_class=HTMLResponse)
+def search_page(
+    request: Request,
+    paths: PathsDep,
+    connection: ConnectionDep,
+    q: Annotated[str, Query(max_length=MAX_QUERY_LENGTH)] = '',
+) -> Response:
+    """Результаты полнотекстового поиска с фрагментом текста и ссылкой на шаг."""
+    hits = build_search_hits(connection, paths.courses_dir, q, SEARCH_PAGE_LIMIT) if q.strip() else []
+    context = {'q': q, 'hits': hits, 'limit': SEARCH_PAGE_LIMIT}
+    return TEMPLATES.TemplateResponse(request, 'search.html', context)
 
 
-def _safe_file(root: Any, path: str) -> Any:
-    """Resolve ``path`` inside ``root`` (no traversal outside the course folder)."""
-    root = root.resolve()
-    target = (root / path).resolve()
-    if root not in target.parents or not target.is_file():
-        raise HTTPException(404)
-    return target
-
-
-@router.api_route("/media/{course_id}/{path:path}", methods=["GET", "HEAD"])
-def media(request: Request, course_id: int, path: str) -> FileResponse:
-    """Course media with Range support (video seeking)."""
-    course = ctx(request).course(course_id)
-    target = _safe_file(course.path, path)
-    if target.suffix in (".part", ".json") or target.name == "manifest.json":
-        raise HTTPException(404)
-    return FileResponse(target)
-
-
-@router.get("/subtitles/{course_id}/{path:path}")
-def subtitles(request: Request, course_id: int, path: str) -> PlainTextResponse:
-    """Subtitles as WebVTT (browsers' <track> needs VTT; SRT is converted on the fly)."""
-    course = ctx(request).course(course_id)
-    target = _safe_file(course.path, path)
-    if target.suffix.lower() not in (".srt", ".vtt"):
-        raise HTTPException(404)
-    text = target.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
-    if target.suffix.lower() == ".srt":
-        text = "WEBVTT\n\n" + _SRT_TIME.sub(r"\1.\2", text)
-    return PlainTextResponse(text, media_type="text/vtt; charset=utf-8")
+def _build_sidebar(connection: sqlite3.Connection, course: CourseArchive, lesson: LessonEntry) -> list[dict[str, Any]]:
+    """Шаги урока для боковой панели: номер, тип, отметка прохождения, наличие заметки."""
+    passed = find_passed_steps(connection, course)
+    noted = store.get_noted_steps(connection, course.course_id)
+    return [
+        {
+            'position': step['position'],
+            'step_id': step['step_id'],
+            'type_label': STEP_TYPE_LABELS.get(step['type'], step['type'] or 'Шаг'),
+            'is_passed': step['step_id'] in passed,
+            'has_note': step['step_id'] in noted,
+        }
+        for step in lesson['steps']
+    ]

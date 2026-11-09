@@ -1,30 +1,31 @@
 {% extends "base.html" %}
 {% block title %}{{ name }}{% endblock %}
 {% block content %}
-<nav class="crumbs"><a href="/">Мои курсы</a> / <a href="/course/{{ course.id }}">{{ course.title }}</a> / {{ name }}</nav>
+<nav class="crumbs"><a href="/">Мои курсы</a> / <a href="/course/{{ course.course_id }}">{{ course.title }}</a> / {{ name }}</nav>
 <div class="page-head nb-head">
   <h1>{{ name }}</h1>
-  <a class="btn" href="{{ download }}" download>Скачать оригинал (.ipynb)</a>
+  <a class="btn" href="{{ download_url }}" download>Скачать оригинал (.ipynb)</a>
 </div>
 <p class="notice small">Просмотр без запуска: код ячеек не выполняется, показаны сохранённые в файле выводы.</p>
 <article class="notebook content">
-{% for cell in nb.cells %}
+{% for cell in notebook.cells %}
   {% if cell.kind == 'markdown' %}
-    <section class="nb-cell nb-md">{{ cell.html|safe }}</section>
+    <section class="nb-cell nb-md">{{ cell.text|safe }}</section>
   {% elif cell.kind == 'code' %}
     <section class="nb-cell nb-code">
-      <div class="nb-prompt">In [{{ cell.count if cell.count is not none else ' ' }}]:</div>
-      <pre><code class="language-{{ nb.language }}">{{ cell.source }}</code></pre>
+      <div class="nb-prompt">In [{{ cell.execution_count if cell.execution_count is not none else '&nbsp;'|safe }}]:</div>
+      <pre><code class="language-{{ notebook.language }}">{{ cell.text }}</code></pre>
       {% for out in cell.outputs %}
         <div class="nb-out nb-{{ out.kind }}">
-          {% if out.kind == 'image' %}<img src="{{ out.src }}" alt="Вывод ячейки">
-          {% elif out.kind == 'html' %}{{ out.html|safe }}
+          {% if out.kind == 'image' %}<img src="{{ out.text }}" alt="Вывод ячейки">
+          {% elif out.kind == 'html' %}{{ out.text|safe }}
+          {% elif out.kind == 'unsupported' %}<p class="muted small">{{ out.text }}</p>
           {% else %}<pre><code class="nohighlight">{{ out.text }}</code></pre>{% endif %}
         </div>
       {% endfor %}
     </section>
   {% else %}
-    <section class="nb-cell"><pre><code class="nohighlight">{{ cell.source }}</code></pre></section>
+    <section class="nb-cell"><pre><code class="nohighlight">{{ cell.text }}</code></pre></section>
   {% endif %}
 {% endfor %}
 </article>
