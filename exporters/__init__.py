@@ -1,29 +1,7 @@
-"""Exporters: Markdown rendering of courses/lessons/steps and the course catalog."""
+"""Экспорт: Markdown шагов, уроков и курсов, каталог курсов.
 
-from exporters.markdown import (
-    BLOCK_LABELS,
-    MediaLinks,
-    StepContext,
-    absolutize,
-    extract_media,
-    fence,
-    html_to_markdown,
-    render_course_readme,
-    render_lesson,
-    render_step,
-    step_url,
-)
+EXPORT_VERSION увеличивается при любом изменении формата Markdown, syllabus.json или README.md курса
+(раздел 5.6 ТЗ): тогда производные файлы пересобираются из сохранённых JSON без запросов к API и медиа.
+"""
 
-__all__ = [
-    "BLOCK_LABELS",
-    "MediaLinks",
-    "StepContext",
-    "absolutize",
-    "extract_media",
-    "fence",
-    "html_to_markdown",
-    "render_course_readme",
-    "render_lesson",
-    "render_step",
-    "step_url",
-]
+EXPORT_VERSION = 2

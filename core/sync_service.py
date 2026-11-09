@@ -1,164 +1,301 @@
-"""Operations over local archives: sync, status, verify (+fix, +rebuild manifest)."""
-
-from __future__ import annotations
+"""Резервная копия и синхронизация курса: план (только метаданные) и выполнение (разделы 10, 11 ТЗ)."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from api_client import ApiError
-from storage.manifest import (
-    CORRUPTED,
-    DOWNLOADED,
-    MANIFEST_NAME,
-    MISSING,
-    Manifest,
-    SyncReport,
+import exporters
+from api_client import ApiClient, ApiError
+from core.archive_writer import (
+    build_course_dir,
+    rename_moved_lesson_folders,
+    save_course_files,
+    save_step_json,
+    save_step_progress,
+    write_markdown,
+    write_syllabus_and_readme,
 )
-from utils import read_json
+from core.course_service import fetch_author_names, fetch_progresses
+from core.media_links import MediaTask
+from core.media_plan import plan_course_media
+from core.media_service import (
+    DownloadSummary,
+    MediaAction,
+    SizeEstimate,
+    decide_action,
+    download_tasks,
+    estimate_size,
+    is_remote_changed,
+)
+from core.options import BackupOptions
+from core.structure_service import (
+    CourseStructure,
+    LessonEntry,
+    build_syllabus,
+    fetch_course,
+    fetch_steps,
+    fetch_structure,
+)
+from core.submission_service import build_progress_snapshot, fetch_step_submissions, should_fetch_submissions
+from core.verify_service import adopt_existing_file, load_or_rebuild_manifest
+from storage.manifest import (
+    NEEDS_DOWNLOAD,
+    FileStatus,
+    Reason,
+    get_file_status,
+    now_iso,
+    save_manifest,
+)
+from utils import say
 
 logger = logging.getLogger(__name__)
 
+STEP_ADDED = 'added'
+STEP_UPDATED = 'updated'
+STEP_UNCHANGED = 'unchanged'
+BYTES_PER_MB = 1024 * 1024
+
 
 @dataclass
-class LocalCourse:
-    """A course archive found on disk."""
+class CoursePlan:
+    """Что есть на Stepik и что нужно сделать с локальной копией курса."""
 
-    course_id: int
-    title: str
-    path: Path
-    manifest: Manifest
-
-
-def find_local_courses(backup_dir: Path) -> list[LocalCourse]:
-    """All course directories with a manifest (or at least course.json)."""
-    result: list[LocalCourse] = []
-    if not backup_dir.is_dir():
-        return result
-    for course_dir in sorted(p for p in backup_dir.iterdir() if p.is_dir() and not p.name.endswith(".bak")):
-        if not (course_dir / MANIFEST_NAME).is_file() and not (course_dir / "course.json").is_file():
-            continue
-        manifest = Manifest.load(course_dir)
-        course_id = manifest.data.get("course_id")
-        if course_id is None:
-            course_id = (read_json(course_dir / "course.json", default={}) or {}).get("id")
-        if course_id is None:
-            continue
-        title = manifest.data.get("title") or (read_json(course_dir / "course.json", default={}) or {}).get("title") or ""
-        result.append(LocalCourse(int(course_id), title, course_dir, manifest))
-    return result
+    course: dict[str, Any]
+    course_dir: Path
+    manifest: dict[str, Any]
+    structure: CourseStructure
+    steps: dict[int, dict[str, Any]]
+    progresses: dict[str, dict[str, Any]]
+    step_changes: dict[int, str]
+    tasks: list[MediaTask]
+    actions: dict[str, MediaAction]
+    issues: dict[str, list[dict[str, Any]]]
+    estimate: SizeEstimate = field(default_factory=SizeEstimate)
 
 
-def dir_size(path: Path) -> int:
-    """Total size of files under ``path``."""
-    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+def is_course_up_to_date(course: dict[str, Any], courses_dir: Path, options: BackupOptions) -> bool:
+    """Правило 10.7: дата курса, статусы файлов и опции совпадают — курс можно пропустить целиком."""
+    course_dir = build_course_dir(courses_dir, course)
+    manifest = load_or_rebuild_manifest(course_dir, int(course['id']), is_dry_run=True)
+    has_bad_files = any(get_file_status(record) in NEEDS_DOWNLOAD for record in manifest['files'].values())
+    is_same_course = manifest.get('course_update_date') == course.get('update_date')
+    is_same_options = manifest.get('options') == options.manifest_options
+    is_same_export = manifest.get('export_version') == exporters.EXPORT_VERSION
+    return is_same_course and is_same_options and is_same_export and not has_bad_files
 
 
-class SyncService:
-    """High-level operations over all local archives."""
+def prepare_course(client: ApiClient, course_id: int, options: BackupOptions, courses_dir: Path) -> CoursePlan:
+    """План курса: структура, шаги, прогресс, какие шаги изменились и какие файлы нужно загрузить.
 
-    def __init__(self, manager: Any) -> None:
-        self.manager = manager
-
-    def status(self) -> list[dict[str, Any]]:
-        """Per-course summary: files by status, size, last backup / verification."""
-        rows = []
-        for local in find_local_courses(self.manager.settings.backup_dir):
-            counts = local.manifest.count_by_status()
-            files = local.manifest.files
-            rows.append(
-                {
-                    "course_id": local.course_id,
-                    "title": local.title,
-                    "path": str(local.path),
-                    "last_backup": local.manifest.data.get("last_backup"),
-                    "last_verified": local.manifest.data.get("last_verified"),
-                    "lessons": sum(1 for k, v in local.manifest.data["objects"].items() if k.startswith("lesson:") and v.get("status") != "removed_upstream"),
-                    "steps": sum(1 for k, v in local.manifest.data["objects"].items() if k.startswith("step:") and v.get("status") != "removed_upstream"),
-                    "statuses": counts,
-                    "images": sum(1 for rel in files if rel.startswith("images/")),
-                    "attachments": sum(1 for rel in files if rel.startswith("attachments/")),
-                    "videos": sum(1 for rel, e in files.items() if rel.startswith("videos/") and rel.endswith((".mp4", ".webm", ".mov", ".m4v")) and e.get("status") == DOWNLOADED),
-                    "size_mb": round(dir_size(local.path) / 1024 / 1024, 2),
-                }
-            )
-        return rows
-
-    def verify(self, course_ids: list[int] | None = None, fix: bool = False) -> dict[int, dict[str, list[str]]]:
-        """Full SHA-256 check; with ``fix`` re-fetch only the problematic files."""
-        results: dict[int, dict[str, list[str]]] = {}
-        for local in find_local_courses(self.manager.settings.backup_dir):
-            if course_ids and local.course_id not in course_ids:
-                continue
-            result = local.manifest.verify()
-            local.manifest.save()
-            if fix and (result["missing"] or result["corrupted"] or result["partial"]):
-                result["fixed"], result["fix_failed"] = self._fix(local, result)
-            results[local.course_id] = result
-        return results
-
-    def _fix(self, local: LocalCourse, result: dict[str, list[str]]) -> tuple[list[str], list[str]]:
-        """Re-download broken media by their source URL; re-render broken JSON/Markdown of their steps."""
-        from backup_manager import BackupOptions
-        from core.media_service import MediaService
-        from storage.json_storage import CourseStorage
-
-        manifest = local.manifest
-        broken = [r for r in result["missing"] + result["corrupted"] + result["partial"] if manifest.files.get(r, {}).get("status") != "removed_upstream"]
-        report = SyncReport()
-        options = BackupOptions(force=False)
-        storage = CourseStorage(local.path, manifest, report)
-        media = MediaService(self.manager.client, self.manager.settings, storage, options)
-        needs_content = False
-        for rel in broken:
-            entry = manifest.files.get(rel, {})
-            if entry.get("source_url"):
-                if (local.path / rel).is_file():  # corrupted: move aside so it is re-downloaded
-                    (local.path / rel).replace(local.path / (rel + ".corrupted.bak"))
-                media.jobs[rel] = _job_for(entry["source_url"], rel)
-            else:
-                needs_content = True
-                for meta in manifest.data["objects"].values():
-                    if rel in (meta.get("files") or []):
-                        meta["update_date"] = None  # forces re-render of exactly this step / lesson
-        if media.jobs:
-            media.run()
-        if needs_content:
-            manifest.save()
-            try:
-                self.manager.backup_course(local.course_id, options, mode="verify-fix")
-            except ApiError as exc:
-                logger.error("verify --fix: курс %s: %s", local.course_id, exc)
-        fresh = Manifest.load(local.path)
-        fixed: list[str] = []
-        failed: list[str] = []
-        for rel in broken:
-            entry = fresh.files.get(rel, {})
-            path = local.path / rel
-            ok = path.is_file() and entry.get("size") == path.stat().st_size and entry.get("status") == DOWNLOADED
-            (fixed if ok else failed).append(rel)
-        return fixed, failed
-
-    def rebuild_manifests(self, course_ids: list[int] | None = None) -> dict[int, int]:
-        """Recreate manifests from files on disk (previous manifest kept as manifest.json.bak)."""
-        done: dict[int, int] = {}
-        for local in find_local_courses(self.manager.settings.backup_dir):
-            if course_ids and local.course_id not in course_ids:
-                continue
-            old = local.path / MANIFEST_NAME
-            if old.is_file():
-                old.replace(local.path / (MANIFEST_NAME + ".bak"))
-            manifest = self.manager.rebuild_manifest(local.path)
-            done[local.course_id] = len(manifest.files)
-        return done
+    Только запросы метаданных к API; к медиафайлам — лишь оценка размера тех файлов, которые будут загружены.
+    """
+    course = fetch_course(client, course_id)
+    course_dir = build_course_dir(courses_dir, course)
+    manifest = load_or_rebuild_manifest(course_dir, course_id, is_dry_run=False)
+    structure = fetch_structure(client, course)
+    steps = fetch_steps(client, structure)
+    progress_ids = [course.get('progress')] + [step.get('progress') for step in steps.values()]
+    progresses = fetch_progresses(client, [str(item) for item in progress_ids if item])
+    plan = CoursePlan(course, course_dir, manifest, structure, steps, progresses, {}, [], {}, _empty_issues())
+    plan.step_changes = classify_steps(plan, options)
+    plan.tasks = plan_course_media(course, structure, steps, options, plan.issues)
+    plan.actions = {task.relative_path: _decide(plan, task, options) for task in plan.tasks}
+    plan.estimate = estimate_size(client, files_to_download(plan))
+    return plan
 
 
-def _job_for(url: str, rel: str) -> Any:
-    from core.media_service import MediaJob
+def classify_steps(plan: CoursePlan, options: BackupOptions) -> dict[int, str]:
+    """Шаг добавлен, изменён (update_date, нет JSON на диске, --force) или не изменился (раздел 10.2)."""
+    changes: dict[int, str] = {}
+    for step_id, step in plan.steps.items():
+        previous = plan.manifest['steps'].get(str(step_id))
+        json_file = (previous or {}).get('json_file')
+        is_json_missing = not json_file or not (plan.course_dir / str(json_file)).is_file()
+        if previous is None:
+            changes[step_id] = STEP_ADDED
+        elif options.is_forced or is_json_missing or previous.get('update_date') != step.get('update_date'):
+            changes[step_id] = STEP_UPDATED
+        else:
+            changes[step_id] = STEP_UNCHANGED
+    return changes
 
-    kind = "video" if rel.startswith("videos/") and "_thumb" not in rel else "image" if rel.startswith(("images/", "videos/")) else "attachment"
-    return MediaJob(url=url, rel=rel, kind=kind)
+
+def files_to_download(plan: CoursePlan) -> list[MediaTask]:
+    """Файлы, которые будут загружены (по плану, без учёта CHECK_REMOTE)."""
+    wanted = (MediaAction.DOWNLOAD, MediaAction.RESUME)
+    return [task for task in plan.tasks if plan.actions.get(task.relative_path) in wanted]
 
 
-__all__ = ["CORRUPTED", "MISSING", "LocalCourse", "SyncService", "dir_size", "find_local_courses"]
+def execute_plan(client: ApiClient, plan: CoursePlan, options: BackupOptions, user_id: int | None) -> dict[str, Any]:
+    """Выполняет план: JSON шагов, решения, медиа, Markdown, syllabus, манифест. Возвращает отчёт курса."""
+    plan.course_dir.mkdir(parents=True, exist_ok=True)
+    rename_moved_lesson_folders(plan.course_dir, plan.structure, plan.manifest)
+    save_course_files(plan.course_dir, plan.structure, options.format == 'markdown')
+    _save_changed_steps(client, plan, options, user_id)
+    summary = _download_media(client, plan, options)
+    _mark_current_videos(plan)
+    _mark_removed_upstream(plan)
+    _finish_manifest(plan, options)
+    syllabus = build_syllabus(plan.structure, plan.steps)
+    if options.wants_markdown:
+        write_markdown(plan.course_dir, plan.structure, plan.steps, plan.manifest)
+    write_syllabus_and_readme(plan.course_dir, syllabus, _readme_summary(client, plan), options.wants_markdown)
+    save_manifest(plan.course_dir, plan.manifest)
+    return build_course_report(plan, summary)
+
+
+def build_course_report(plan: CoursePlan, summary: DownloadSummary | None) -> dict[str, Any]:
+    """Строка отчёта по курсу (раздел 14.3)."""
+    counts = {STEP_ADDED: 0, STEP_UPDATED: 0, STEP_UNCHANGED: 0}
+    for change in plan.step_changes.values():
+        counts[change] += 1
+    skipped = sum(1 for action in plan.actions.values() if action == MediaAction.SKIP)
+    unavailable_files = sum(1 for action in plan.actions.values() if action == MediaAction.SKIP_UNAVAILABLE)
+    summary = summary or DownloadSummary()
+    return {
+        'course_id': plan.course.get('id'),
+        'title': plan.course.get('title'),
+        'skipped_up_to_date': False,
+        'steps': {**counts, 'unavailable': len(plan.issues['closed_steps'])},
+        'files': {
+            'downloaded': summary.downloaded,
+            'resumed': summary.resumed,
+            'skipped': skipped,
+            'unavailable': unavailable_files + summary.unavailable,
+            'errors': summary.errors,
+        },
+        'bytes_downloaded': summary.bytes_downloaded,
+        'kinds': summary.kinds,
+        'estimate_bytes': plan.estimate.total_bytes,
+        'estimate_is_partial': plan.estimate.estimated_bytes > 0,
+    }
+
+
+def _empty_issues() -> dict[str, list[dict[str, Any]]]:
+    return {'closed_steps': [], 'external_links': [], 'unknown_types': [], 'unavailable': [], 'errors': []}
+
+
+def _decide(plan: CoursePlan, task: MediaTask, options: BackupOptions) -> MediaAction:
+    record = plan.manifest['files'].get(task.relative_path)
+    action = decide_action(task, record, plan.course_dir, options.is_forced)
+    if action == MediaAction.SKIP_UNAVAILABLE and options.retry_unavailable:
+        return MediaAction.DOWNLOAD
+    is_step_changed = any(plan.step_changes.get(step_id) == STEP_UPDATED for step_id in task.step_ids)
+    if action == MediaAction.SKIP and record is not None and is_step_changed:
+        return MediaAction.CHECK_REMOTE
+    return action
+
+
+def _save_changed_steps(client: ApiClient, plan: CoursePlan, options: BackupOptions, user_id: int | None) -> None:
+    for entry in plan.structure.lessons:
+        for step_id in entry.lesson.get('steps') or []:
+            step = plan.steps.get(step_id)
+            if step is not None:
+                _save_one_step(client, plan, (entry, step), options, user_id)
+
+
+def _save_one_step(
+    client: ApiClient,
+    plan: CoursePlan,
+    entry_and_step: tuple[LessonEntry, dict[str, Any]],
+    options: BackupOptions,
+    user_id: int | None,
+) -> None:
+    entry, step = entry_and_step
+    step_id = int(step['id'])
+    previous = plan.manifest['steps'].get(str(step_id))
+    record = dict(previous or {})
+    if plan.step_changes[step_id] != STEP_UNCHANGED:
+        record['json_file'] = save_step_json(plan.course_dir, entry, step, previous)
+    snapshot = build_progress_snapshot(plan.progresses.get(str(step.get('progress') or '')))
+    is_fetch_needed = options.submissions and user_id is not None and should_fetch_submissions(step, previous, snapshot)
+    if is_fetch_needed and user_id is not None:
+        save_step_progress(plan.course_dir, record['json_file'], fetch_step_submissions(client, step_id, user_id))
+        record['submissions_saved'] = True
+    block = step.get('block')
+    protected_steps = {
+        issue['step_id'] for issue in plan.issues['unavailable'] if issue.get('reason') == 'protected_stream'
+    }
+    record['video_reason'] = 'protected_stream' if step_id in protected_steps else None
+    record.update(
+        lesson_id=entry.lesson.get('id'),
+        position=step.get('position'),
+        type=block.get('name') if block else None,
+        update_date=step.get('update_date'),
+        status=str(FileStatus.DOWNLOADED if block else FileStatus.UNAVAILABLE),
+        reason=None if block else str(Reason.CLOSED_STEP),
+        progress_id=step.get('progress'),
+        progress_snapshot=snapshot,
+    )
+    plan.manifest['steps'][str(step_id)] = record
+
+
+def _download_media(client: ApiClient, plan: CoursePlan, options: BackupOptions) -> DownloadSummary:
+    to_download: list[MediaTask] = []
+    for task in plan.tasks:
+        action = plan.actions[task.relative_path]
+        if action == MediaAction.CHECK_REMOTE:
+            record = plan.manifest['files'][task.relative_path]
+            action = MediaAction.DOWNLOAD if is_remote_changed(client, task, record) else MediaAction.SKIP
+            plan.actions[task.relative_path] = action
+        if action == MediaAction.SKIP:
+            adopt_existing_file(plan.manifest, plan.course_dir, task)
+        if action in (MediaAction.DOWNLOAD, MediaAction.RESUME):
+            to_download.append(task)
+    if to_download:
+        say(f'  загрузка файлов: {len(to_download)}')
+    summary = download_tasks(client, to_download, plan.course_dir, plan.manifest)
+    plan.issues['unavailable'].extend(summary.problems)
+    return summary
+
+
+def _mark_current_videos(plan: CoursePlan) -> None:
+    # видео другого качества не удаляется, но «текущим» считается только выбранное (раздел 6.2)
+    chosen = {task.relative_path for task in plan.tasks if task.kind == 'video'}
+    chosen_steps = {step_id for task in plan.tasks if task.kind == 'video' for step_id in task.step_ids}
+    for relative_path, record in plan.manifest['files'].items():
+        is_video_of_chosen_step = record.get('kind') == 'video' and set(record.get('step_ids', [])) & chosen_steps
+        if is_video_of_chosen_step:
+            record['is_current'] = relative_path in chosen
+
+
+def _mark_removed_upstream(plan: CoursePlan) -> None:
+    # удалять ничего нельзя: исчезнувшее из API получает статус removed_upstream (раздел 11)
+    for step_id, record in plan.manifest['steps'].items():
+        if int(step_id) not in plan.steps:
+            record['status'] = str(FileStatus.REMOVED_UPSTREAM)
+    current_steps = set(plan.steps)
+    for record in plan.manifest['files'].values():
+        step_ids = set(record.get('step_ids', []))
+        if step_ids and not step_ids & current_steps:
+            record['status'] = str(FileStatus.REMOVED_UPSTREAM)
+
+
+def _finish_manifest(plan: CoursePlan, options: BackupOptions) -> None:
+    plan.manifest.update(
+        course_id=plan.course.get('id'),
+        course_update_date=plan.course.get('update_date'),
+        export_version=exporters.EXPORT_VERSION,
+        options=options.manifest_options,
+        last_sync=now_iso(),
+        course_progress=plan.progresses.get(str(plan.course.get('progress') or ''), {}),
+    )
+
+
+def _readme_summary(client: ApiClient, plan: CoursePlan) -> dict[str, Any]:
+    try:
+        authors = fetch_author_names(client, list(plan.course.get('authors') or []))
+    except ApiError:
+        authors = {}
+    files = plan.manifest['files'].values()
+    return {
+        'course': plan.course,
+        'authors': list(authors.values()),
+        'n_sections': len(plan.structure.sections),
+        'n_lessons': len(plan.structure.lessons),
+        'n_steps': len(plan.steps),
+        'n_videos': sum(1 for record in files if record.get('kind') == 'video' and record.get('is_current')),
+        'size_mb': round(sum(int(record.get('size') or 0) for record in files) / BYTES_PER_MB, 1),
+        'missing_lesson_ids': plan.structure.missing_lesson_ids,
+    }

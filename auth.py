@@ -1,14 +1,11 @@
-"""OAuth2 Authorization Code flow for Stepik with secure token storage and refresh."""
-
-from __future__ import annotations
+"""Авторизация OAuth2 в Stepik: автоопределение grant, получение, хранение и обновление токена (раздел 3 ТЗ)."""
 
 import logging
-import os
 import secrets
 import threading
 import time
 import webbrowser
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -16,282 +13,265 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import requests
 
-from config import Settings
-from utils import atomic_write_json, read_json
+import config
+from utils import is_interactive, read_json, say, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
-# Refresh a bit earlier than the real expiry to avoid races.
-EXPIRY_MARGIN_SECONDS = 120
+GRANT_AUTHORIZATION_CODE = 'authorization_code'
+GRANT_CLIENT_CREDENTIALS = 'client_credentials'
+CLI_GRANTS = {'authorization-code': GRANT_AUTHORIZATION_CODE, 'client-credentials': GRANT_CLIENT_CREDENTIALS}
+PROBE_CODE = 'invalid-probe-code'
+EXPIRY_MARGIN_SECONDS = 60
+CALLBACK_TIMEOUT_SECONDS = 300
+DEFAULT_EXPIRES_IN = 36000
+TOKEN_FILE_MODE = 0o600
 
-GRANT_AUTH_CODE = "authorization_code"
-GRANT_CLIENT_CREDENTIALS = "client_credentials"
-GRANT_CHOICES = ("auto", "authorization-code", "client-credentials")
+TokenSource = Callable[[bool], str]
 
 
 class AuthError(RuntimeError):
-    """Raised on any authorization failure."""
+    """Ошибка авторизации; CLI завершается с кодом 3."""
 
 
-@dataclass
-class Token:
-    """OAuth2 token bundle as returned by Stepik plus the time it was obtained."""
+def authorize_url() -> str:
+    """Адрес страницы авторизации Stepik."""
+    return f'{config.STEPIK_API_BASE}/oauth2/authorize/'
 
-    access_token: str
-    token_type: str = "Bearer"
-    expires_in: int = 36000
-    refresh_token: str | None = None
-    scope: str | None = None
-    obtained_at: float = 0.0
-    grant: str = GRANT_AUTH_CODE
 
-    @classmethod
-    def from_response(cls, payload: dict[str, Any], now: float | None = None, grant: str = GRANT_AUTH_CODE) -> Token:
-        """Build a token from the OAuth token endpoint JSON."""
-        if "access_token" not in payload:
-            raise AuthError("Ответ сервера авторизации не содержит access_token")
-        return cls(
-            access_token=payload["access_token"],
-            token_type=payload.get("token_type", "Bearer"),
-            expires_in=int(payload.get("expires_in") or 36000),
-            refresh_token=payload.get("refresh_token"),
-            scope=payload.get("scope"),
-            obtained_at=now if now is not None else time.time(),
-            grant=grant,
+def token_url() -> str:
+    """Адрес token endpoint."""
+    return f'{config.STEPIK_API_BASE}/oauth2/token/'
+
+
+def detect_grant(session: requests.Session) -> str:
+    """Определяет grant, разрешённый приложению, пробным запросом с заведомо неверным кодом (раздел 3.2)."""
+    response = _post_token(session, {'grant_type': GRANT_AUTHORIZATION_CODE, 'code': PROBE_CODE})
+    error = _read_error(response)
+    if error == 'invalid_grant':
+        return GRANT_AUTHORIZATION_CODE
+    if error == 'unauthorized_client':
+        return GRANT_CLIENT_CREDENTIALS
+    raise AuthError(f'Неожиданный ответ token endpoint: HTTP {response.status_code}, error={error or "—"}')
+
+
+def login(token_file: Path, grant_choice: str | None, session: requests.Session | None = None) -> dict[str, Any]:
+    """Получает токен (с автоопределением grant или выбранным явно) и сохраняет его в token_file."""
+    _require_credentials()
+    session = session or requests.Session()
+    grant = CLI_GRANTS[grant_choice] if grant_choice else detect_grant(session)
+    if grant == GRANT_CLIENT_CREDENTIALS:
+        token = request_token(session, {'grant_type': GRANT_CLIENT_CREDENTIALS})
+    else:
+        code = run_authorization_code_flow()
+        token = request_token(session, {'grant_type': GRANT_AUTHORIZATION_CODE, 'code': code})
+    save_token(token_file, token)
+    return token
+
+
+def request_token(session: requests.Session, data: dict[str, str]) -> dict[str, Any]:
+    """Запрашивает токен и приводит ответ к формату файла токенов (раздел 3.5)."""
+    response = _post_token(session, data)
+    if response.status_code != 200:
+        error = _read_error(response)
+        raise AuthError(f'Сервер авторизации ответил HTTP {response.status_code}, error={error or "—"}')
+    payload = response.json()
+    if 'access_token' not in payload:
+        raise AuthError('В ответе сервера авторизации нет access_token')
+    expires_in = int(payload.get('expires_in') or DEFAULT_EXPIRES_IN)
+    return {
+        'access_token': payload['access_token'],
+        'refresh_token': payload.get('refresh_token'),
+        'token_type': payload.get('token_type', 'Bearer'),
+        'expires_at': int(time.time()) + expires_in,
+        'grant_type': data['grant_type'] if data['grant_type'] != 'refresh_token' else GRANT_AUTHORIZATION_CODE,
+        'scope': payload.get('scope'),
+    }
+
+
+def run_authorization_code_flow() -> str:
+    """Authorization Code Flow: браузер → локальный callback → код авторизации (раздел 3.3)."""
+    if not is_interactive():
+        raise AuthError('Нужен вход в браузере, а программа запущена без терминала. Выполните: python main.py auth')
+    redirect = urlparse(config.STEPIK_REDIRECT_URI)
+    state = secrets.token_urlsafe(32)
+    server = _CallbackServer((redirect.hostname or '127.0.0.1', redirect.port or 80), redirect.path or '/')
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = build_authorize_url(state)
+        say('Откройте в браузере ссылку и подтвердите доступ (если браузер не открылся сам):')
+        say(url)
+        webbrowser.open(url)
+        if not server.is_done.wait(timeout=CALLBACK_TIMEOUT_SECONDS):
+            raise AuthError('Истекло время ожидания авторизации в браузере (300 с)')
+    finally:
+        server.shutdown()
+        server.server_close()
+    return _extract_code(server.callback_params, state)
+
+
+def build_authorize_url(state: str) -> str:
+    """Ссылка на страницу авторизации с параметрами приложения."""
+    query = urlencode(
+        {
+            'response_type': 'code',
+            'client_id': config.STEPIK_CLIENT_ID,
+            'redirect_uri': config.STEPIK_REDIRECT_URI,
+            'state': state,
+        },
+    )
+    return f'{authorize_url()}?{query}'
+
+
+def load_token(token_file: Path) -> dict[str, Any] | None:
+    """Читает файл токенов; при отсутствии — переносит токен из файла старого формата (до ТЗ)."""
+    token = read_json(token_file, default=None)
+    if isinstance(token, dict) and token.get('access_token'):
+        return token
+    legacy = read_json(config.LEGACY_TOKEN_FILE, default=None)
+    if not isinstance(legacy, dict) or not legacy.get('access_token'):
+        return None
+    migrated = _convert_legacy_token(legacy)
+    save_token(token_file, migrated)
+    logger.info('Токен перенесён из файла старого формата в %s', token_file.name)
+    return migrated
+
+
+def save_token(token_file: Path, token: dict[str, Any]) -> None:
+    """Сохраняет токен атомарно и ограничивает права на файл (POSIX)."""
+    write_json_atomic(token_file, token)
+    try:
+        token_file.chmod(TOKEN_FILE_MODE)
+    except OSError as error:
+        logger.warning('Не удалось установить права 600 на файл токенов: %s', error)
+
+
+def is_token_expired(token: dict[str, Any], now: float | None = None) -> bool:
+    """Токен считается истёкшим за 60 секунд до expires_at."""
+    current_time = time.time() if now is None else now
+    return current_time >= float(token.get('expires_at') or 0) - EXPIRY_MARGIN_SECONDS
+
+
+def refresh(token: dict[str, Any], session: requests.Session) -> dict[str, Any]:
+    """Обновляет токен по правилам его grant (раздел 3.5)."""
+    if token.get('grant_type') == GRANT_CLIENT_CREDENTIALS:
+        return request_token(session, {'grant_type': GRANT_CLIENT_CREDENTIALS})
+    refresh_token = token.get('refresh_token')
+    if not refresh_token:
+        raise AuthError('Токен истёк, а refresh token нет. Выполните: python main.py auth')
+    try:
+        new_token = request_token(session, {'grant_type': 'refresh_token', 'refresh_token': refresh_token})
+    except AuthError as error:
+        raise AuthError(f'Не удалось обновить токен ({error}). Выполните: python main.py auth') from error
+    new_token['refresh_token'] = new_token.get('refresh_token') or refresh_token
+    return new_token
+
+
+def make_token_source(token_file: Path, session: requests.Session | None = None) -> TokenSource:
+    """Возвращает функцию «дай действующий access token», которая сама обновляет истёкший токен.
+
+    Аргумент функции force_refresh=True обновляет токен принудительно (после ответа 401).
+    """
+    session = session or requests.Session()
+    lock = threading.Lock()
+    state: dict[str, Any] = {'token': None}
+
+    def get_access_token(force_refresh: bool) -> str:
+        with lock:
+            token = state['token'] or load_token(token_file)
+            if token is None:
+                raise AuthError('Вы не авторизованы. Выполните: python main.py auth')
+            if force_refresh or is_token_expired(token):
+                token = refresh(token, session)
+                save_token(token_file, token)
+            state['token'] = token
+            return str(token['access_token'])
+
+    return get_access_token
+
+
+def _require_credentials() -> None:
+    missing = [name for name in ('STEPIK_CLIENT_ID', 'STEPIK_CLIENT_SECRET') if not getattr(config, name)]
+    if missing:
+        raise AuthError(f'В .env не заданы: {", ".join(missing)} (см. .env.example)')
+
+
+def _post_token(session: requests.Session, data: dict[str, str]) -> requests.Response:
+    _require_credentials()
+    payload = dict(data)
+    if payload['grant_type'] == GRANT_AUTHORIZATION_CODE:
+        payload['redirect_uri'] = config.STEPIK_REDIRECT_URI
+    try:
+        return session.post(
+            token_url(),
+            data=payload,
+            auth=(config.STEPIK_CLIENT_ID, config.STEPIK_CLIENT_SECRET),
+            timeout=(config.HTTP_CONNECT_TIMEOUT, config.HTTP_READ_TIMEOUT),
         )
-
-    @property
-    def expires_at(self) -> float:
-        """Unix time when the access token expires."""
-        return self.obtained_at + self.expires_in
-
-    def is_expired(self, now: float | None = None) -> bool:
-        """True if the token is expired or about to expire."""
-        return (now if now is not None else time.time()) >= self.expires_at - EXPIRY_MARGIN_SECONDS
+    except requests.RequestException as error:
+        raise AuthError(f'Нет связи с сервером авторизации: {error.__class__.__name__}') from error
 
 
-class TokenStore:
-    """Persists tokens in a JSON file with owner-only permissions (0600)."""
+def _read_error(response: requests.Response) -> str:
+    try:
+        return str(response.json().get('error') or '')
+    except ValueError:
+        return ''
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
 
-    def load(self) -> Token | None:
-        """Return the stored token or ``None``."""
-        data = read_json(self.path)
-        if not isinstance(data, dict) or "access_token" not in data:
-            return None
-        known = Token.__dataclass_fields__.keys()
-        return Token(**{k: v for k, v in data.items() if k in known})
+def _convert_legacy_token(legacy: dict[str, Any]) -> dict[str, Any]:
+    obtained_at = float(legacy.get('obtained_at') or 0)
+    grant = legacy.get('grant') or GRANT_AUTHORIZATION_CODE
+    return {
+        'access_token': legacy['access_token'],
+        'refresh_token': legacy.get('refresh_token'),
+        'token_type': legacy.get('token_type', 'Bearer'),
+        'expires_at': int(obtained_at + int(legacy.get('expires_in') or DEFAULT_EXPIRES_IN)),
+        'grant_type': grant,
+        'scope': legacy.get('scope'),
+    }
 
-    def save(self, token: Token) -> None:
-        """Atomically store the token, restricting file permissions."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(self.path.parent, 0o700)
-        except OSError:  # pragma: no cover - e.g. unsupported FS
-            pass
-        atomic_write_json(self.path, asdict(token), mode=0o600)
 
-    def clear(self) -> None:
-        """Delete stored token."""
-        self.path.unlink(missing_ok=True)
+def _extract_code(params: dict[str, str], state: str) -> str:
+    if params.get('state') != state:
+        raise AuthError('Неверный параметр state в ответе авторизации — запрос отклонён (защита от подмены)')
+    if params.get('error'):
+        raise AuthError(f'Stepik отклонил авторизацию: {params["error"]}')
+    code = params.get('code')
+    if not code:
+        raise AuthError('В ответе авторизации нет кода')
+    return code
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
-    """Receives the redirect from Stepik with ``code`` and ``state``."""
+    """Обработчик callback-запроса браузера (класс требуется модулем http.server)."""
 
-    server: _CallbackServer
+    server: '_CallbackServer'
 
     def do_GET(self) -> None:
+        """Принимает code и state, отвечает страницей «можно закрыть окно»."""
         parsed = urlparse(self.path)
-        if parsed.path != self.server.expected_path:
+        if parsed.path != self.server.callback_path:
             self.send_response(404)
             self.end_headers()
             return
-        params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
-        self.server.result = params
-        ok = "code" in params and params.get("state") == self.server.expected_state
-        body = (
-            "Авторизация Stepik завершена. Это окно можно закрыть."
-            if ok
-            else "Ошибка авторизации Stepik. Вернитесь в терминал."
-        )
-        self.send_response(200 if ok else 400)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.server.callback_params = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.end_headers()
-        self.wfile.write(f"<html><body><h3>{body}</h3></body></html>".encode())
-        self.server.done.set()
+        self.wfile.write('<h3>Авторизация завершена, окно можно закрыть.</h3>'.encode())
+        self.server.is_done.set()
 
     def log_message(self, format: str, *args: Any) -> None:
-        """Silence default stderr logging (URL contains the auth code)."""
+        """Не печатает запросы: в URL есть код авторизации."""
 
 
 class _CallbackServer(HTTPServer):
-    def __init__(self, address: tuple[str, int], expected_path: str, expected_state: str) -> None:
+    """Локальный HTTP-сервер для callback (класс требуется модулем http.server)."""
+
+    def __init__(self, address: tuple[str, int], callback_path: str) -> None:
+        """Запоминает ожидаемый путь callback."""
         super().__init__(address, _CallbackHandler)
-        self.expected_path = expected_path
-        self.expected_state = expected_state
-        self.result: dict[str, str] | None = None
-        self.done = threading.Event()
-
-
-class StepikAuth:
-    """Implements Authorization Code flow, token refresh and token access."""
-
-    def __init__(self, settings: Settings, store: TokenStore | None = None, session: requests.Session | None = None) -> None:
-        self.settings = settings
-        self.store = store or TokenStore(settings.token_file)
-        self.session = session or requests.Session()
-        self._lock = threading.Lock()
-        self._token: Token | None = None
-
-    # --- Authorization Code flow -------------------------------------------------
-    def build_authorize_url(self, state: str) -> str:
-        """Return the URL the user must open to grant access."""
-        query = urlencode(
-            {
-                "response_type": "code",
-                "client_id": self.settings.client_id,
-                "redirect_uri": self.settings.redirect_uri,
-                "state": state,
-            }
-        )
-        return f"{self.settings.authorize_url}?{query}"
-
-    def supports_authorization_code(self) -> bool:
-        """Probe whether the app is allowed to use the authorization-code grant.
-
-        Sends a deliberately invalid code: an app registered for this grant gets
-        ``invalid_grant``, a differently configured app gets ``unauthorized_client``.
-        """
-        self.settings.require_oauth()
-        try:
-            response = self.session.post(
-                self.settings.token_url,
-                data={"grant_type": GRANT_AUTH_CODE, "code": "probe", "redirect_uri": self.settings.redirect_uri},
-                auth=(self.settings.client_id, self.settings.client_secret),
-                timeout=self.settings.request_timeout,
-            )
-            error = response.json().get("error", "")
-        except (requests.RequestException, ValueError):
-            return True  # cannot tell — try the normal flow
-        if error == "invalid_client":
-            raise AuthError("Неверный STEPIK_CLIENT_ID или STEPIK_CLIENT_SECRET")
-        return error != "unauthorized_client"
-
-    def login(self, open_browser: bool = True, grant: str = "auto") -> Token:
-        """Obtain a token.
-
-        ``grant``: ``authorization-code`` (browser flow), ``client-credentials``
-        (token of the app owner, no browser) or ``auto`` (detect by app config).
-        """
-        self.settings.require_oauth()
-        if grant == "client-credentials" or (grant == "auto" and not self.supports_authorization_code()):
-            if grant == "auto":
-                print(
-                    "Приложение Stepik не разрешает grant authorization-code — "
-                    "использую client-credentials (токен владельца приложения).",
-                    flush=True,
-                )
-            token = self.login_client_credentials()
-            logger.info("Авторизация client-credentials выполнена")
-            return token
-        return self.login_authorization_code(open_browser)
-
-    def login_client_credentials(self) -> Token:
-        """Client Credentials grant: acts as the user who owns the OAuth app."""
-        return self._token_request({"grant_type": GRANT_CLIENT_CREDENTIALS}, grant=GRANT_CLIENT_CREDENTIALS)
-
-    def login_authorization_code(self, open_browser: bool = True) -> Token:
-        """Run the full interactive flow: browser → local callback → token exchange."""
-        self.settings.require_oauth()
-        redirect = urlparse(self.settings.redirect_uri)
-        host = redirect.hostname or "127.0.0.1"
-        port = redirect.port or 80
-        state = secrets.token_urlsafe(24)
-        server = _CallbackServer((host, port), redirect.path or "/", state)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            url = self.build_authorize_url(state)
-            print("Откройте в браузере ссылку для авторизации Stepik:\n")
-            print(url + "\n", flush=True)
-            if open_browser:
-                webbrowser.open(url)
-            print(f"Ожидание ответа на {self.settings.redirect_uri} ...", flush=True)
-            if not server.done.wait(timeout=self.settings.auth_timeout):
-                raise AuthError("Истекло время ожидания авторизации в браузере")
-        finally:
-            server.shutdown()
-            server.server_close()
-
-        params = server.result or {}
-        if params.get("state") != state:
-            raise AuthError("Неверный параметр state — возможная CSRF-атака, авторизация прервана")
-        if "error" in params:
-            raise AuthError(f"Stepik вернул ошибку авторизации: {params['error']}")
-        code = params.get("code")
-        if not code:
-            raise AuthError("В ответе отсутствует authorization code")
-        token = self.exchange_code(code)
-        logger.info("Авторизация выполнена успешно")
-        return token
-
-    def exchange_code(self, code: str) -> Token:
-        """Exchange authorization code for access/refresh tokens."""
-        return self._token_request(
-            {"grant_type": "authorization_code", "code": code, "redirect_uri": self.settings.redirect_uri}
-        )
-
-    def refresh(self) -> Token:
-        """Refresh the access token using the stored refresh token."""
-        current = self._token or self.store.load()
-        if current and current.grant == GRANT_CLIENT_CREDENTIALS:
-            logger.info("Повторное получение токена client-credentials")
-            return self.login_client_credentials()
-        if not current or not current.refresh_token:
-            raise AuthError("Нет refresh token. Выполните: python main.py auth")
-        logger.info("Обновление access token")
-        return self._token_request({"grant_type": "refresh_token", "refresh_token": current.refresh_token})
-
-    def _token_request(self, data: dict[str, str], grant: str = GRANT_AUTH_CODE) -> Token:
-        self.settings.require_oauth()
-        try:
-            response = self.session.post(
-                self.settings.token_url,
-                data=data,
-                auth=(self.settings.client_id, self.settings.client_secret),
-                timeout=self.settings.request_timeout,
-            )
-        except requests.RequestException as exc:
-            raise AuthError(f"Сетевая ошибка при запросе токена: {exc.__class__.__name__}") from exc
-        if response.status_code != 200:
-            try:
-                err = response.json().get("error", "")
-            except ValueError:
-                err = ""
-            raise AuthError(f"Сервер авторизации ответил HTTP {response.status_code} {err}".strip())
-        token = Token.from_response(response.json(), grant=grant)
-        if not token.refresh_token and self._token and self._token.refresh_token:
-            token.refresh_token = self._token.refresh_token
-        self.store.save(token)
-        self._token = token
-        return token
-
-    # --- Token access -----------------------------------------------------------
-    def get_access_token(self, force_refresh: bool = False) -> str:
-        """Return a valid access token, refreshing it if necessary."""
-        with self._lock:
-            if self._token is None:
-                self._token = self.store.load()
-            if self._token is None:
-                raise AuthError("Вы не авторизованы. Выполните: python main.py auth")
-            if force_refresh or self._token.is_expired():
-                self.refresh()
-            assert self._token is not None
-            return self._token.access_token
-
-    def has_token(self) -> bool:
-        """True if a token file exists."""
-        return self.store.load() is not None
+        self.callback_path = callback_path
+        self.callback_params: dict[str, str] = {}
+        self.is_done = threading.Event()

@@ -1,246 +1,170 @@
-"""Per-course manifest: file statuses, hashes, source URLs/timestamps and sync history."""
-
-from __future__ import annotations
+"""Манифест курса: какие шаги и файлы сохранены, их размеры, хэши и статусы (раздел 10 ТЗ)."""
 
 import threading
 import time
-from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
-from utils import atomic_write_json, read_json, sha256_file
+from utils import read_json, write_json_atomic
 
-MANIFEST_NAME = "manifest.json"
-MANIFEST_VERSION = 2
+MANIFEST_NAME = 'manifest.json'
+MANIFEST_VERSION = 1
 
-# File statuses (see docs/TZ.md §9.2)
-DOWNLOADED = "downloaded"
-PARTIAL = "partial"
-OUTDATED = "outdated"
-MISSING = "missing"
-CORRUPTED = "corrupted"
-UNAVAILABLE = "unavailable"
-REMOVED_UPSTREAM = "removed_upstream"
-STATUSES = (DOWNLOADED, PARTIAL, OUTDATED, MISSING, CORRUPTED, UNAVAILABLE, REMOVED_UPSTREAM)
-
-# Files kept outside the hash registry
-SKIP_NAMES = {MANIFEST_NAME}
+# Запись манифеста выполняется под одной блокировкой: файлы загружаются в нескольких потоках (раздел 10.5)
+_WRITE_LOCK = threading.Lock()
 
 
-@dataclass
-class SyncReport:
-    """Counters and messages for one backup/sync run (thread-safe via ``lock``)."""
+class FileStatus(StrEnum):
+    """Статус файла или шага в манифесте (раздел 10.4)."""
 
-    added: list[str] = field(default_factory=list)
-    updated: list[str] = field(default_factory=list)
-    skipped: list[str] = field(default_factory=list)
-    failed: list[str] = field(default_factory=list)
-    unavailable: list[str] = field(default_factory=list)
-    external: list[str] = field(default_factory=list)
-    unknown_types: list[str] = field(default_factory=list)
-    removed_upstream: list[str] = field(default_factory=list)
-    lessons_saved: int = 0
-    steps_saved: int = 0
-    steps_changed: int = 0
-    images: int = 0
-    attachments: int = 0
-    videos: int = 0
-    files_downloaded: int = 0
-    bytes_downloaded: int = 0
-    course_skipped: bool = False
-    dry_run: dict[str, Any] = field(default_factory=dict)
-    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
-
-    def record(self, status: str, rel_path: str) -> None:
-        """Add a file path to the list matching ``status`` (added/updated/skipped)."""
-        with self.lock:
-            getattr(self, status).append(rel_path)
-
-    def add(self, attr: str, value: Any) -> None:
-        """Thread-safe append/increment."""
-        with self.lock:
-            current = getattr(self, attr)
-            if isinstance(current, list):
-                if value not in current:
-                    current.append(value)
-            else:
-                setattr(self, attr, current + value)
-
-    def merge(self, other: SyncReport) -> None:
-        """Accumulate another report into this one."""
-        for name in ("added", "updated", "skipped", "failed", "unavailable", "external", "unknown_types", "removed_upstream"):
-            getattr(self, name).extend(getattr(other, name))
-        for name in ("lessons_saved", "steps_saved", "steps_changed", "images", "attachments", "videos", "files_downloaded", "bytes_downloaded"):
-            setattr(self, name, getattr(self, name) + getattr(other, name))
-
-    def summary(self) -> dict[str, Any]:
-        """Short numeric summary."""
-        return {
-            "added": len(self.added),
-            "updated": len(self.updated),
-            "skipped": len(self.skipped),
-            "failed": len(self.failed),
-            "unavailable": len(self.unavailable),
-            "external_links": len(self.external),
-            "removed_upstream": len(self.removed_upstream),
-            "lessons": self.lessons_saved,
-            "steps": self.steps_saved,
-            "steps_changed": self.steps_changed,
-            "images": self.images,
-            "attachments": self.attachments,
-            "videos": self.videos,
-            "files_downloaded": self.files_downloaded,
-            "mb_downloaded": round(self.bytes_downloaded / 1024 / 1024, 2),
-            "course_skipped": self.course_skipped,
-        }
-
-    def to_dict(self) -> dict[str, Any]:
-        """Full serializable report."""
-        return {
-            "summary": self.summary(),
-            "added": self.added,
-            "updated": self.updated,
-            "failed": self.failed,
-            "unavailable": self.unavailable,
-            "external_links": self.external,
-            "unknown_step_types": self.unknown_types,
-            "removed_upstream": self.removed_upstream,
-            "dry_run": self.dry_run,
-        }
+    DOWNLOADED = 'downloaded'
+    PARTIAL = 'partial'
+    OUTDATED = 'outdated'
+    MISSING = 'missing'
+    CORRUPTED = 'corrupted'
+    UNAVAILABLE = 'unavailable'
+    REMOVED_UPSTREAM = 'removed_upstream'
 
 
-class Manifest:
-    """Tracks every file of a course backup.
+class Reason(StrEnum):
+    """Причина статуса unavailable (раздел 10.4)."""
 
-    ``files``: POSIX path relative to the course dir → ``{sha256, size, status, source_url?,
-    source_updated?, etag?, last_modified?, saved_at, reason?}``.
-    ``objects``: ``lesson:<id>`` / ``step:<id>`` → metadata (update_date, dir, files, ...).
-    ``media``: source URL (or ``step-video:<id>`` / ``step-thumb:<id>``) → local relative path.
-    """
+    FORBIDDEN = 'forbidden'
+    NOT_FOUND = 'not_found'
+    CLOSED_STEP = 'closed_step'
+    PROTECTED_STREAM = 'protected_stream'
+    SIZE_LIMIT = 'size_limit'
+    EXTERNAL = 'external'
+    ERROR = 'error'
 
-    def __init__(self, course_dir: Path, data: dict[str, Any] | None = None, loaded_ok: bool = True) -> None:
-        self.course_dir = course_dir
-        self.data: dict[str, Any] = data or {}
-        self.data["version"] = MANIFEST_VERSION
-        for key in ("files", "objects", "media", "external_links"):
-            self.data.setdefault(key, {})
-        self.data.setdefault("history", [])
-        self.loaded_ok = loaded_ok
-        self.lock = threading.RLock()
-        self.read_only = False
 
-    @property
-    def path(self) -> Path:
-        """Location of manifest.json."""
-        return self.course_dir / MANIFEST_NAME
+NEEDS_DOWNLOAD = frozenset(
+    [FileStatus.PARTIAL, FileStatus.OUTDATED, FileStatus.MISSING, FileStatus.CORRUPTED],
+)
 
-    @classmethod
-    def load(cls, course_dir: Path) -> Manifest:
-        """Load the manifest of a course directory (or an empty one; ``loaded_ok`` tells which)."""
-        data = read_json(course_dir / MANIFEST_NAME, default=None)
-        ok = isinstance(data, dict) and "files" in data
-        return cls(course_dir, data if ok else None, loaded_ok=ok)
 
-    def save(self) -> None:
-        """Atomically persist the manifest (no-op in dry-run)."""
-        if self.read_only:
-            return
-        with self.lock:
-            atomic_write_json(self.path, self.data)
+class StepRecord(TypedDict, total=False):
+    """Запись о шаге в манифесте."""
 
-    # --- files ---
-    @property
-    def files(self) -> dict[str, dict[str, Any]]:
-        """File entries."""
-        return self.data["files"]
+    lesson_id: int
+    position: int
+    type: str
+    update_date: str | None
+    json_file: str
+    status: str
+    reason: str | None
+    progress_id: str | None
+    progress_snapshot: dict[str, Any]
+    submissions_saved: bool
 
-    def get_file(self, rel: str) -> dict[str, Any] | None:
-        """Entry for a file or None."""
-        return self.files.get(rel)
 
-    def set_file(self, rel: str, sha256: str, size: int, status: str = DOWNLOADED, **extra: Any) -> None:
-        """Record a saved file."""
-        entry = {"sha256": sha256, "size": size, "status": status, "saved_at": now_iso()}
-        entry.update({k: v for k, v in extra.items() if v is not None})
-        with self.lock:
-            self.files[rel] = entry
+class FileRecord(TypedDict, total=False):
+    """Запись о медиафайле в манифесте."""
 
-    def set_status(self, rel: str, status: str, reason: str | None = None, **extra: Any) -> None:
-        """Change (or create) a file entry's status."""
-        with self.lock:
-            entry = self.files.setdefault(rel, {})
-            entry["status"] = status
-            if reason:
-                entry["reason"] = reason
-            else:
-                entry.pop("reason", None)
-            entry.update({k: v for k, v in extra.items() if v is not None})
-
-    def count_by_status(self, check_disk: bool = True) -> dict[str, int]:
-        """Number of files per status; ``missing`` is detected by checking the disk."""
-        counts = dict.fromkeys(STATUSES, 0)
-        for rel, entry in self.files.items():
-            status = entry.get("status", DOWNLOADED)
-            if check_disk and status == DOWNLOADED and not (self.course_dir / rel).is_file():
-                status = MISSING
-            counts[status] = counts.get(status, 0) + 1
-        return counts
-
-    # --- objects ---
-    def get_object(self, key: str) -> dict[str, Any] | None:
-        """Metadata for an API object, e.g. ``lesson:42`` or ``step:7``."""
-        return self.data["objects"].get(key)
-
-    def set_object(self, key: str, **meta: Any) -> None:
-        """Store metadata for an API object."""
-        with self.lock:
-            self.data["objects"][key] = {k: v for k, v in meta.items() if v is not None}
-
-    # --- media ---
-    def get_media(self, url: str) -> str | None:
-        """Local relative path for a downloaded media URL / key."""
-        return self.data["media"].get(url)
-
-    def set_media(self, url: str, rel: str) -> None:
-        """Remember where a media URL was saved."""
-        with self.lock:
-            self.data["media"][url] = rel
-
-    # --- history ---
-    def add_history(self, report: SyncReport, mode: str) -> None:
-        """Append a run summary (keeps the last 50)."""
-        with self.lock:
-            self.data["history"].append({"at": now_iso(), "mode": mode, **report.summary()})
-            self.data["history"] = self.data["history"][-50:]
-            self.data["last_backup"] = now_iso()
-
-    def verify(self) -> dict[str, list[str]]:
-        """Full check: existence, size and SHA-256 of every downloaded file; updates statuses."""
-        result: dict[str, list[str]] = {"ok": [], "missing": [], "corrupted": [], "partial": [], "unavailable": []}
-        for rel, entry in list(self.files.items()):
-            status = entry.get("status", DOWNLOADED)
-            if status == UNAVAILABLE:
-                result["unavailable"].append(rel)
-                continue
-            if status == PARTIAL:
-                result["partial"].append(rel)
-                continue
-            path = self.course_dir / rel
-            if not path.is_file():
-                if status != REMOVED_UPSTREAM:
-                    self.set_status(rel, MISSING)
-                result["missing"].append(rel)
-            elif path.stat().st_size != entry.get("size") or sha256_file(path) != entry.get("sha256"):
-                self.set_status(rel, CORRUPTED)
-                result["corrupted"].append(rel)
-            else:
-                if status in (MISSING, CORRUPTED):
-                    self.set_status(rel, DOWNLOADED)
-                result["ok"].append(rel)
-        self.data["last_verified"] = now_iso()
-        return result
+    kind: str
+    step_ids: list[int]
+    source_url: str
+    normalized_url: str
+    size: int
+    sha256: str
+    etag: str | None
+    last_modified: str | None
+    quality: int | None
+    language: str | None
+    is_current: bool
+    downloaded_at: str | None
+    verified_at: str | None
+    status: str
+    reason: str | None
 
 
 def now_iso() -> str:
-    """Current UTC time in ISO format."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    """Текущее время UTC в формате ISO 8601."""
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def new_manifest(course_id: int) -> dict[str, Any]:
+    """Пустой манифест курса."""
+    return {
+        'manifest_version': MANIFEST_VERSION,
+        'export_version': 0,
+        'course_id': course_id,
+        'course_update_date': None,
+        'last_sync': None,
+        'last_verify': None,
+        'options': {},
+        'steps': {},
+        'files': {},
+    }
+
+
+def load_manifest(course_dir: Path) -> dict[str, Any] | None:
+    """Читает manifest.json; None — если файла нет или он повреждён."""
+    data = read_json(course_dir / MANIFEST_NAME, default=None)
+    is_valid = isinstance(data, dict) and isinstance(data.get('files'), dict) and isinstance(data.get('steps'), dict)
+    if not is_valid:
+        return None
+    return data
+
+
+def save_manifest(course_dir: Path, manifest: dict[str, Any]) -> None:
+    """Атомарно записывает манифест (под общей блокировкой)."""
+    with _WRITE_LOCK:
+        write_json_atomic(course_dir / MANIFEST_NAME, manifest)
+
+
+def set_file_record(manifest: dict[str, Any], relative_path: str, record: FileRecord) -> None:
+    """Добавляет или заменяет запись о файле (под общей блокировкой)."""
+    with _WRITE_LOCK:
+        manifest['files'][relative_path] = record
+
+
+def update_file_status(
+    manifest: dict[str, Any],
+    relative_path: str,
+    status: FileStatus,
+    reason: Reason | None = None,
+) -> None:
+    """Меняет статус записи о файле (создаёт запись, если её не было)."""
+    with _WRITE_LOCK:
+        record = manifest['files'].setdefault(relative_path, {})
+        record['status'] = str(status)
+        record['reason'] = str(reason) if reason else None
+
+
+def get_file_status(record: FileRecord) -> str:
+    """Статус записи; у записей без статуса — downloaded."""
+    return record.get('status') or FileStatus.DOWNLOADED
+
+
+def count_file_statuses(manifest: dict[str, Any], course_dir: Path) -> dict[str, int]:
+    """Количество файлов по статусам; отсутствие файла на диске учитывается как missing."""
+    counts = {str(status): 0 for status in FileStatus}
+    for relative_path, record in manifest['files'].items():
+        status = get_file_status(record)
+        is_lost = status == FileStatus.DOWNLOADED and not (course_dir / relative_path).is_file()
+        if is_lost:
+            status = FileStatus.MISSING
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+def find_current_file(manifest: dict[str, Any], step_id: int, kind: str) -> str | None:
+    """Путь текущего файла нужного вида (video, thumbnail …) для шага; None — если нет."""
+    for relative_path, record in manifest['files'].items():
+        is_match = record.get('kind') == kind and step_id in record.get('step_ids', [])
+        is_usable = record.get('is_current', True) and get_file_status(record) == FileStatus.DOWNLOADED
+        if is_match and is_usable:
+            return relative_path
+    return None
+
+
+def build_url_map(manifest: dict[str, Any]) -> dict[str, str]:
+    """Нормализованный URL → путь загруженного файла (для замены ссылок на локальные)."""
+    url_map: dict[str, str] = {}
+    for relative_path, record in manifest['files'].items():
+        is_downloaded = get_file_status(record) == FileStatus.DOWNLOADED
+        if is_downloaded and record.get('normalized_url'):
+            url_map[record['normalized_url']] = relative_path
+    return url_map

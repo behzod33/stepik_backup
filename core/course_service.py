@@ -1,164 +1,134 @@
-"""Course discovery and course structure (sections → units → lessons)."""
-
-from __future__ import annotations
+"""Курсы владельца: категории, прогресс, авторы, доступность (разделы 4.2, 7.3 ТЗ)."""
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from api_client import ApiError, StepikClient
+from api_client import ApiClient, ApiError, ForbiddenError, NotFoundError
 
 logger = logging.getLogger(__name__)
 
-SCOPES = ("enrolled", "teaching", "all")
+SCOPES = ('enrolled', 'teaching', 'all')
+CATEGORY_ENROLLED = 'enrolled'
+CATEGORY_TEACHING = 'teaching'
+ACCESS_AVAILABLE = 'available'
+ACCESS_PARTIAL = 'partial'
+ACCESS_UNAVAILABLE = 'unavailable'
 
 
 @dataclass
-class LessonRef:
-    """A lesson placed in the course: its unit and section."""
-
-    lesson: dict[str, Any]
-    unit: dict[str, Any]
-    section: dict[str, Any]
-    index: int  # 1-based position across the whole course
-
-
-@dataclass
-class Syllabus:
-    """Course structure resolved from the API."""
+class CourseInfo:
+    """Курс из списка доступных с категорией и флагами /api/user-courses."""
 
     course: dict[str, Any]
-    sections: list[dict[str, Any]] = field(default_factory=list)
-    units: dict[int, dict[str, Any]] = field(default_factory=dict)
-    lessons: list[LessonRef] = field(default_factory=list)
-    missing_lessons: list[int] = field(default_factory=list)
-
-    def to_json(self) -> dict[str, Any]:
-        """Compact syllabus representation for ``syllabus.json``."""
-        by_unit = {ref.unit["id"]: ref for ref in self.lessons}
-        sections = []
-        for section in self.sections:
-            units = []
-            for unit_id in section.get("units", []):
-                ref = by_unit.get(unit_id)
-                unit = self.units.get(unit_id, {})
-                units.append(
-                    {
-                        "unit_id": unit_id,
-                        "position": unit.get("position"),
-                        "lesson_id": unit.get("lesson"),
-                        "lesson_title": ref.lesson.get("title") if ref else None,
-                        "steps": ref.lesson.get("steps", []) if ref else [],
-                        "update_date": ref.lesson.get("update_date") if ref else None,
-                        "available": ref is not None,
-                    }
-                )
-            sections.append(
-                {
-                    "section_id": section["id"],
-                    "position": section.get("position"),
-                    "title": section.get("title"),
-                    "update_date": section.get("update_date"),
-                    "units": units,
-                }
-            )
-        return {
-            "course_id": self.course["id"],
-            "title": self.course.get("title"),
-            "update_date": self.course.get("update_date"),
-            "sections": sections,
-        }
+    category: str
+    is_favorite: bool
+    is_pinned: bool
+    is_archived: bool
 
 
-class CourseService:
-    """Read-only operations on courses."""
+def fetch_available_courses(client: ApiClient, scope: str) -> list[CourseInfo]:
+    """Курсы владельца выбранной категории: enrolled (включая купленные), teaching или all."""
+    user_courses: dict[int, dict[str, Any]] = {}
+    if scope in ('enrolled', 'all'):
+        for record in client.paginate('user-courses'):
+            if record.get('course'):
+                user_courses[int(record['course'])] = record
+    teaching_ids: list[int] = []
+    if scope in ('teaching', 'all'):
+        teaching_ids = fetch_teaching_course_ids(client)
+    all_ids = list(dict.fromkeys([*user_courses, *teaching_ids]))
+    courses = client.get_by_ids('courses', all_ids)
+    return [_build_course_info(course, user_courses, teaching_ids) for course in courses]
 
-    def __init__(self, client: StepikClient) -> None:
-        self.client = client
-        self._user: dict[str, Any] | None = None
 
-    def current_user(self) -> dict[str, Any]:
-        """Profile of the authorized user (cached)."""
-        if self._user is None:
-            self._user = self.client.current_user()
-        return self._user
+def fetch_teaching_course_ids(client: ApiClient) -> list[int]:
+    """ID курсов, где владелец преподаватель или автор (`/api/courses?teacher=<user_id>`)."""
+    user_id = client.get_current_user_id()
+    return [int(course['id']) for course in client.paginate('courses', {'teacher': user_id}) if course.get('id')]
 
-    def user_courses(self) -> dict[int, dict[str, Any]]:
-        """``/api/user-courses`` records (enrollment, archive/favorite flags) keyed by course id."""
-        return {int(uc["course"]): uc for uc in self.client.paginate("user-courses") if uc.get("course")}
 
-    def enrolled_course_ids(self) -> list[int]:
-        """Ids of courses the user is enrolled in (``/api/user-courses``)."""
-        return list(self.user_courses())
+def fetch_progresses(client: ApiClient, progress_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Прогресс курсов или шагов (`/api/progresses`); при ошибке — пустой словарь и запись в лог."""
+    known_ids = [progress_id for progress_id in progress_ids if progress_id]
+    if not known_ids:
+        return {}
+    try:
+        return {str(item['id']): item for item in client.get_by_ids('progresses', known_ids)}
+    except ApiError as error:
+        logger.warning('Прогресс недоступен: %s', error)
+        return {}
 
-    def teaching_course_ids(self) -> list[int]:
-        """Ids of courses where the user is a teacher/author (``/api/courses?teacher=``)."""
-        user_id = self.current_user()["id"]
-        return [int(c["id"]) for c in self.client.paginate("courses", {"teacher": user_id})]
 
-    def list_courses(self, scope: str = "enrolled") -> list[dict[str, Any]]:
-        """Return full course objects for the given scope (enrolled / teaching / all)."""
-        if scope not in SCOPES:
-            raise ValueError(f"Неизвестная категория {scope!r}, допустимо: {', '.join(SCOPES)}")
-        ids: list[int] = []
-        if scope in ("enrolled", "all"):
-            ids += self.enrolled_course_ids()
-        if scope in ("teaching", "all"):
-            try:
-                ids += self.teaching_course_ids()
-            except ApiError as exc:
-                logger.warning("Не удалось получить курсы преподавателя: %s", exc)
-        return self.client.get_by_ids("courses", ids)
+def fetch_author_names(client: ApiClient, user_ids: list[int]) -> dict[int, str]:
+    """Имена авторов (`/api/users` → full_name)."""
+    if not user_ids:
+        return {}
+    try:
+        users = client.get_by_ids('users', user_ids)
+    except ApiError as error:
+        logger.warning('Профили авторов недоступны: %s', error)
+        return {}
+    return {int(user['id']): str(user.get('full_name') or user['id']) for user in users}
 
-    def get_progresses(self, progress_ids: list[str | None]) -> dict[str, dict[str, Any]]:
-        """``/api/progresses`` (course or step progress ids like ``78-125248`` / ``77-3307685``)."""
-        ids = [p for p in progress_ids if p]
-        if not ids:
-            return {}
-        try:
-            return {p["id"]: p for p in self.client.get_by_ids("progresses", ids)}
-        except ApiError as exc:
-            logger.info("Прогресс недоступен: %s", exc)
-            return {}
 
-    def get_users(self, user_ids: list[int]) -> dict[int, dict[str, Any]]:
-        """Public profiles (``/api/users``) — used for author names."""
-        if not user_ids:
-            return {}
-        try:
-            return {int(u["id"]): u for u in self.client.get_by_ids("users", user_ids)}
-        except ApiError as exc:
-            logger.info("Профили авторов недоступны: %s", exc)
-            return {}
+def check_remote_access(client: ApiClient, course: dict[str, Any]) -> tuple[str, str | None]:
+    """Доступ к незагруженному курсу по шагам первого, среднего и последнего урока (раздел 7.3)."""
+    if not course.get('sections'):
+        return ACCESS_UNAVAILABLE, 'empty_course'
+    try:
+        lessons = _fetch_lessons_with_steps(client, course)
+        probe_step_ids = _pick_probe_step_ids(lessons)
+        if not probe_step_ids:
+            return ACCESS_UNAVAILABLE, 'empty_course'
+        steps = client.get_by_ids('steps', probe_step_ids)
+    except ForbiddenError:
+        return ACCESS_UNAVAILABLE, 'forbidden'
+    except NotFoundError:
+        return ACCESS_UNAVAILABLE, 'not_found'
+    open_count = sum(1 for step in steps if step.get('block'))
+    return classify_access(open_count, len(probe_step_ids))
 
-    def get_course(self, course_id: int) -> dict[str, Any]:
-        """Fetch a single course."""
-        return self.client.get_one("courses", course_id)
 
-    def get_syllabus(self, course: dict[str, Any]) -> Syllabus:
-        """Resolve sections, units and lessons of a course in API order."""
-        syllabus = Syllabus(course=course)
-        sections = self.client.get_by_ids("sections", course.get("sections") or [])
-        sections.sort(key=lambda s: (s.get("position") or 0, s["id"]))
-        syllabus.sections = sections
+def classify_access(open_count: int, total_count: int) -> tuple[str, str | None]:
+    """Все с содержимым — available, часть — partial, ни одного — unavailable."""
+    if total_count == 0:
+        return ACCESS_UNAVAILABLE, 'empty_course'
+    if open_count == total_count:
+        return ACCESS_AVAILABLE, None
+    if open_count == 0:
+        return ACCESS_UNAVAILABLE, 'closed_steps'
+    return ACCESS_PARTIAL, 'closed_steps'
 
-        unit_ids = [u for s in sections for u in (s.get("units") or [])]
-        units = self.client.get_by_ids("units", unit_ids)
-        syllabus.units = {u["id"]: u for u in units}
 
-        lesson_ids = [u["lesson"] for u in units if u.get("lesson")]
-        lessons = {lesson["id"]: lesson for lesson in self.client.get_by_ids("lessons", lesson_ids)}
+def _build_course_info(
+    course: dict[str, Any],
+    user_courses: dict[int, dict[str, Any]],
+    teaching_ids: list[int],
+) -> CourseInfo:
+    record = user_courses.get(int(course['id']), {})
+    category = CATEGORY_TEACHING if int(course['id']) in teaching_ids else CATEGORY_ENROLLED
+    return CourseInfo(
+        course=course,
+        category=category,
+        is_favorite=bool(record.get('is_favorite')),
+        is_pinned=bool(record.get('is_pinned')),
+        is_archived=bool(record.get('is_archived')),
+    )
 
-        index = 0
-        for section in sections:
-            for unit_id in section.get("units") or []:
-                unit = syllabus.units.get(unit_id)
-                if not unit or not unit.get("lesson"):
-                    continue
-                lesson = lessons.get(unit["lesson"])
-                if lesson is None:
-                    syllabus.missing_lessons.append(unit["lesson"])
-                    continue
-                index += 1
-                syllabus.lessons.append(LessonRef(lesson=lesson, unit=unit, section=section, index=index))
-        return syllabus
+
+def _fetch_lessons_with_steps(client: ApiClient, course: dict[str, Any]) -> list[dict[str, Any]]:
+    sections = client.get_by_ids('sections', course.get('sections') or [])
+    unit_ids = [unit_id for section in sections for unit_id in section.get('units') or []]
+    units = client.get_by_ids('units', unit_ids)
+    lessons = client.get_by_ids('lessons', [unit.get('lesson') for unit in units if unit.get('lesson')])
+    return [lesson for lesson in lessons if lesson.get('steps')]
+
+
+def _pick_probe_step_ids(lessons: list[dict[str, Any]]) -> list[int]:
+    # одного первого урока мало: у платных курсов первые уроки часто открыты как превью
+    if not lessons:
+        return []
+    picked = [lessons[0], lessons[len(lessons) // 2], lessons[-1]]
+    unique_lessons = {lesson['id']: lesson for lesson in picked}
+    return [int(lesson['steps'][-1]) for lesson in unique_lessons.values()]
