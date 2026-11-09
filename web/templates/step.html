@@ -39,7 +39,9 @@
   {% if step.video %}
   <section class="video-block">
     {% if step.video.src %}
-      <video id="player" controls preload="metadata" src="{{ step.video.src }}" {% if step.video.poster %}poster="{{ step.video.poster }}"{% endif %} data-start="{{ video_pos }}"></video>
+      <video id="player" controls preload="metadata" src="{{ step.video.src }}" {% if step.video.poster %}poster="{{ step.video.poster }}"{% endif %} data-start="{{ video_pos }}">
+        {% for t in step.video.tracks %}<track kind="subtitles" src="{{ t.src }}" srclang="{{ t.lang[:8] }}" label="{{ t.lang }}" {% if loop.first %}default{% endif %}>{% endfor %}
+      </video>
       <div class="video-tools">
         <label>Скорость
           <select id="speed">
@@ -56,6 +58,12 @@
   {% endif %}
 
   <div class="content">{{ step.html|safe }}</div>
+
+  {% if step.notebooks %}
+  <section class="task"><h3>Ноутбуки Jupyter</h3>
+    <ul>{% for nb in step.notebooks %}<li><a href="{{ nb.view }}">{{ nb.name }}</a> · <a class="small" href="{{ nb.download }}" download>скачать .ipynb</a></li>{% endfor %}</ul>
+  </section>
+  {% endif %}
 
   {% if step.code %}
   <section class="task">

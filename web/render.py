@@ -61,6 +61,19 @@ def sanitize(html: str | None, course: CourseData, base_url: str = "https://step
     return cleaned
 
 
+def notebooks_in(html: str | None, course: CourseData, base_url: str = "https://stepik.org") -> list[dict[str, str]]:
+    """Downloaded ``.ipynb`` files linked from a step: viewer and download URLs."""
+    if not html:
+        return []
+    found: dict[str, dict[str, str]] = {}
+    for node in BeautifulSoup(html, "html.parser").find_all("a"):
+        url = absolutize(attr(node, "href"), base_url)
+        rel = course.media.get(url)
+        if rel and rel.lower().endswith(".ipynb") and rel not in found:
+            found[rel] = {"name": node.get_text(" ", strip=True) or rel.rsplit("/", 1)[-1], "view": f"/course/{course.id}/notebook/{rel}", "download": f"/media/{course.id}/{rel}"}
+    return list(found.values())
+
+
 def _clean_inline(text: Any, course: CourseData) -> str:
     return sanitize(str(text), course)
 
@@ -107,6 +120,11 @@ def step_view(step: dict[str, Any], course: CourseData, base_url: str = "https:/
             "poster": course.media_url(f"step-thumb:{sid}") or course.media_url(video.get("thumbnail")),
             "duration": video.get("duration"),
             "remote": [{"quality": u.get("quality"), "url": u.get("url")} for u in video.get("urls") or []],
+            "tracks": [
+                {"lang": key.rsplit(":", 1)[-1], "src": f"/subtitles/{course.id}/{rel}"}
+                for key, rel in sorted(course.media.items())
+                if key.startswith(f"step-sub:{sid}:")
+            ],
         }
     if name == "code" or options.get("code_templates") or options.get("samples"):
         view["code"] = {
@@ -116,6 +134,7 @@ def step_view(step: dict[str, Any], course: CourseData, base_url: str = "https:/
         }
     if name == "choice":
         view["choice"] = _choice_view(step, course)
+    view["notebooks"] = notebooks_in(block.get("text"), course, base_url)
     datasets = [a.get("dataset") for a in step["_attempts"] if a.get("dataset")]
     if name == "matching" and datasets and isinstance(datasets[0], dict):
         view["pairs"] = [{"first": _clean_inline(p.get("first", ""), course), "second": _clean_inline(p.get("second", ""), course)} for p in datasets[0].get("pairs") or []]

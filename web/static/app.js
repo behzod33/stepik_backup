@@ -77,12 +77,14 @@
   // ---- math ----------------------------------------------------------------
   if (window.renderMathInElement) {
     document.querySelectorAll(".content, .task").forEach(function (el) {
+      // Jupyter Markdown uses $...$ for inline math; Stepik steps use \( \) and \[ \]
+      const inlineDollar = el.classList.contains("notebook") ? [{ left: "$", right: "$", display: false }] : [];
       window.renderMathInElement(el, {
         delimiters: [
           { left: "$$", right: "$$", display: true },
           { left: "\\[", right: "\\]", display: true },
           { left: "\\(", right: "\\)", display: false },
-        ],
+        ].concat(inlineDollar),
         throwOnError: false,
       });
     });

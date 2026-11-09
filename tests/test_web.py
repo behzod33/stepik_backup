@@ -84,3 +84,76 @@ def test_sanitize_strips_dangerous_markup():
     out = sanitize(html, course)
     assert "onclick" not in out and "javascript:" not in out and "<iframe" not in out
     assert "https://youtube.com/embed/1" in out and 'href="https://stepik.org/x"' in out
+
+
+NOTEBOOK = {
+    "nbformat": 4,
+    "metadata": {"language_info": {"name": "python"}},
+    "cells": [
+        {"cell_type": "markdown", "source": ["# Заголовок\n", "Формула $x^2$ <script>alert(2)</script>"]},
+        {"cell_type": "code", "execution_count": 1, "source": ["import os\n", "os.system('rm -rf /')"],
+         "outputs": [
+             {"output_type": "stream", "text": ["hello\n"]},
+             {"output_type": "display_data", "data": {"image/png": "iVBORw0KGgo=", "text/plain": "<Figure>"}},
+             {"output_type": "execute_result", "data": {"text/html": "<b>ok</b><img src=x onerror=alert(3)>"}},
+         ]},
+    ],
+}
+
+
+@pytest.fixture
+def nb_site(settings, fake_stepik):
+    import json as _json
+
+    url = "https://stepik.org/media/attachments/lesson/500/demo.ipynb"
+    fake_stepik.steps[5000]["block"]["text"] += f'<a href="{url}">Ноутбук урока</a>'
+    fake_stepik.files[url] = _json.dumps(NOTEBOOK).encode()
+    client = StepikClient(settings, token_provider=lambda f: "T", session=FakeSession(fake_stepik.handle), sleep=lambda s: None)
+    BackupManager(settings, client).backup_course(10, BackupOptions())
+    return TestClient(create_app(settings))
+
+
+def test_notebook_viewer_is_safe(nb_site):
+    page = nb_site.get("/course/10/lesson/500/step/1").text
+    assert "/course/10/notebook/attachments/" in page and "Ноутбук урока" in page
+    link = page.split('href="/course/10/notebook/', 1)[1].split('"', 1)[0]
+    r = nb_site.get(f"/course/10/notebook/{link}")
+    assert r.status_code == 200
+    assert "<h1>Заголовок</h1>" in r.text and "hello" in r.text and 'src="data:image/png;base64,iVBORw0KGgo="' in r.text
+    assert "<b>ok</b>" in r.text
+    assert "alert(2)" not in r.text and "onerror" not in r.text
+    assert "os.system(&#39;rm -rf /&#39;)" in r.text  # shown as text, never executed
+    assert nb_site.get("/course/10/notebook/../course.json").status_code == 404
+
+
+def test_subtitles_track_and_vtt(site):
+    page = site.get("/course/10/lesson/501/step/1").text
+    assert '<track kind="subtitles" src="/subtitles/10/videos/5002_ru.srt" srclang="ru"' in page
+    vtt = site.get("/subtitles/10/videos/5002_ru.srt")
+    assert vtt.headers["content-type"].startswith("text/vtt")
+    assert vtt.text.startswith("WEBVTT") and "00:00:01.500 --> 00:00:03.000" in vtt.text
+
+
+def test_json_api(site):
+    courses = site.get("/api/courses").json()
+    assert courses[0]["id"] == 10 and courses[0]["steps"] == 3 and courses[0]["done"] == 1
+    detail = site.get("/api/courses/10").json()
+    assert detail["sections"][0]["lessons"][0]["title"] == "Урок 1"
+    assert detail["continue_url"].startswith("/course/10/lesson/")
+    lesson = site.get("/api/courses/10/lessons/500").json()
+    assert [s["type"] for s in lesson["steps"]] == ["text", "code"] and lesson["steps"][0]["stepik_passed"]
+    step = site.get("/api/courses/10/lessons/501/steps/1").json()
+    assert step["video"]["src"] == "/media/10/videos/5002_720.mp4" and step["video"]["tracks"][0]["lang"] == "ru"
+    assert site.get("/api/courses/10/lessons/500/steps/9").status_code == 404
+    hits = site.get("/api/search", params={"q": "сложите"}).json()
+    assert hits[0]["url"] == "/course/10/lesson/500/step/2" and "<mark>" in hits[0]["snippet"]
+    r = site.post("/api/note", json={"course_id": 10, "step_id": 5001, "text": "x"}, headers=H)
+    assert r.json() == {"ok": True}
+    assert site.get("/api/courses/999").status_code == 404
+
+
+def test_docs_only_in_dev_mode(settings, fake_stepik):
+    assert TestClient(create_app(settings)).get("/docs").status_code == 404
+    dev = TestClient(create_app(settings, dev=True))
+    assert dev.get("/docs").status_code == 200
+    assert "/api/courses" in dev.get("/openapi.json").json()["paths"]

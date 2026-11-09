@@ -138,3 +138,10 @@ td.n { text-align: right; font-variant-numeric: tabular-nums; }
   .brand span { display: none; }
   .nav a { display: none; }
 }
+
+.nb-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.nb-cell { margin: 12px 0; }
+.nb-prompt { font: .8rem ui-monospace, monospace; color: var(--muted); }
+.nb-out { margin: 4px 0 0 0; border-left: 3px solid var(--line); padding-left: 10px; overflow-x: auto; }
+.nb-out pre { background: transparent; border: 0; padding: 4px 0; }
+.nb-error pre { color: var(--bad); }
