@@ -2,10 +2,11 @@
 
 import html
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 
 import exporters
 from api_client import ApiClient
@@ -21,6 +22,9 @@ from core.course_service import (
 )
 from storage.manifest import NEEDS_DOWNLOAD, FileStatus, get_file_status, load_manifest
 from utils import read_json, relative_posix, write_json_atomic, write_text_atomic
+
+# короткие ответы вида «file.py» BeautifulSoup принимает за путь и предупреждает — это ложное срабатывание
+warnings.filterwarnings('ignore', category=MarkupResemblesLocatorWarning)
 
 SORT_KEYS = ('id', 'title', 'category', 'progress', 'access', 'size', 'last_sync')
 SUMMARY_MAX_LENGTH = 300
@@ -172,9 +176,14 @@ def refresh_catalog_locally(catalog_dir: Path, courses_dir: Path) -> bool:
     data = read_json(catalog_dir / CATALOG_JSON, default=None)
     if not isinstance(data, dict) or not data.get('courses'):
         return False
+    is_current_format = all(isinstance(row, dict) and 'backup_status' in row for row in data['courses'])
+    if not is_current_format:
+        return False
     for row in data['courses']:
         apply_local_state(row, courses_dir, catalog_dir)
-    sort = data.get('sort') or {}
+    # каталог прежнего формата (до ТЗ) хранил sort списком — тогда сортировка по умолчанию
+    raw_sort = data.get('sort')
+    sort: dict[str, Any] = raw_sort if isinstance(raw_sort, dict) else {}
     sort_key = str(sort.get('key')) if sort.get('key') in SORT_KEYS else 'title'
     write_catalog(data['courses'], catalog_dir, sort_key, bool(sort.get('descending')))
     return True

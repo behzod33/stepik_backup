@@ -2,14 +2,18 @@
 
 import json
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 from markdownify import markdownify
 
 from utils import normalize_url
+
+# короткие ответы вида «file.py» BeautifulSoup принимает за путь и предупреждает — это ложное срабатывание
+warnings.filterwarnings('ignore', category=MarkupResemblesLocatorWarning)
 
 LANGUAGE_HINTS = {
     'python3': 'python',

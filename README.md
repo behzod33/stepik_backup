@@ -1,259 +1,137 @@
-# Stepik Backup Manager + локальный учебный сайт
+# Stepik Backup Manager
 
-Резервная копия ваших курсов Stepik через **официальный REST API** и **офлайн-сайт** для обучения по скачанным материалам.
+## 1. Назначение и возможности
 
-- Сохраняет курсы целиком: модули → уроки → шаги, исходный JSON и читаемый Markdown, изображения, вложения и **видео**.
-- Ведёт каталог всех доступных курсов: `COURSES.md`, сортируемый `COURSES.html` и `catalog.json`.
-- Повторные запуски инкрементальные: неизменённое не скачивается, прерванные загрузки докачиваются.
-- `python main.py serve` поднимает локальный сайт: уроки, видео с перемоткой, подсветка кода, формулы, отметки «пройдено», заметки и поиск. Интернет для него не нужен.
+Резервная копия всех доступных вам курсов Stepik через официальный REST API (тексты, задания, изображения, вложения, видео,
+субтитры), каталог курсов (`COURSES.md`, `COURSES.html`, `catalog.json`) и локальный учебный сайт на FastAPI, работающий без
+интернета. Только чтение: решения не отправляются, попытки не создаются, DRM и платные ограничения не обходятся.
+ТЗ — `docs/TASK_stepik_backup.md`, решения и расхождения с API — `docs/DECISIONS.md`.
 
-> Инструмент только **читает** данные. Он не отправляет решения, не создаёт попытки, не исполняет код из заданий
-> и не обходит DRM, платные или авторизационные ограничения.
+## 2. Требования
 
-Полное ТЗ с уточнениями по реальному API: [docs/TZ.md](docs/TZ.md). Примеры реальных ответов API лежат в [docs/api_samples/](docs/api_samples/).
+Python 3.11+, Git.
 
----
-
-## Архитектура
-
-```
-stepik/
-├── main.py                 # CLI
-├── config.py               # настройки из .env
-├── auth.py                 # OAuth2: authorization-code / client-credentials, хранение и обновление токена
-├── api_client.py           # HTTP: retry + backoff + jitter, 401→refresh, 429 Retry-After, лимит частоты, батчи ids[], HEAD, Range
-├── backup_manager.py       # копирование и синхронизация курса по шагам, история изменений, removed_upstream, dry-run, восстановление манифеста
-├── core/
-│   ├── course_service.py   # курсы, структура, прогресс, авторы
-│   ├── lesson_service.py   # шаги, вложения, мои попытки и решения
-│   ├── media_service.py    # изображения, вложения, видео: параллельно, *.part + Range-докачка, проверка места, оценка объёма
-│   ├── access_service.py   # проверка доступности курса
-│   └── sync_service.py     # status, verify (--fix, --rebuild-manifest)
-├── storage/
-│   ├── json_storage.py     # атомарная запись «только если изменилось», history/
-│   └── manifest.py         # manifest.json: статусы, SHA-256, размеры, URL, история запусков
-├── exporters/
-│   ├── markdown.py         # Markdown шагов, уроков, README курса
-│   └── catalog.py          # COURSES.md, COURSES.html, catalog.json
-├── web/
-│   ├── app.py              # FastAPI-приложение
-│   ├── archive.py          # чтение локального архива
-│   ├── render.py           # санитизация HTML (nh3), подготовка шагов
-│   ├── store.py            # SQLite: прогресс, заметки, позиции, полнотекстовый поиск (FTS5)
-│   ├── templates/          # Jinja2
-│   └── static/             # CSS/JS, vendor/highlight.js и vendor/katex — локально, без CDN
-├── docs/                   # ТЗ, примеры ответов API
-├── tests/                  # pytest (фейковый API, без сети)
-├── courses/                # архив
-├── data/learning.db        # база сайта
-└── logs/                   # лог с ротацией, отчёты запусков
-```
-
-### Зависимости и зачем они нужны
-
-| Пакет | Зачем |
-|---|---|
-| `requests` | HTTP-клиент для API и загрузок |
-| `python-dotenv` | настройки из `.env` |
-| `beautifulsoup4`, `markdownify` | разбор HTML шагов, конвертация в Markdown |
-| `tqdm` | прогресс-бар загрузки |
-| `fastapi`, `uvicorn`, `jinja2` | локальный сайт (Starlette отдаёт файлы с `Range`, поэтому видео перематывается) |
-| `nh3` | санитизация HTML из шагов (поддерживаемый аналог `bleach`) |
-| `pytest`, `httpx` | тесты (httpx нужен тестовому клиенту FastAPI) |
-
----
-
-## Установка
-
-Python 3.11+.
+## 3. Установка
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate      # Windows: python -m venv .venv && .venv\Scripts\activate
-pip install -r requirements.txt
+python -m venv .venv
+# Windows (PowerShell): .venv\Scripts\Activate.ps1    Linux/macOS: source .venv/bin/activate
+pip install -r requirements-dev.txt     # или requirements.txt без инструментов разработки
+python tools/install_hooks.py           # pre-commit hook: секреты, ruff, ruff format, mypy
 ```
 
-## Настройка OAuth2
+## 4. Настройка OAuth2
 
-1. Приложение на https://stepik.org/oauth2/applications/: **Client type** `confidential`, **Redirect URI** `http://127.0.0.1:8765/callback`,
-   **Grant type** `authorization-code` или `client-credentials`.
-2. Client ID и Client Secret — в `.env`.
-3. `python main.py auth` сам определяет, какой grant разрешён приложению:
+Приложение на https://stepik.org/oauth2/applications/ (confidential, redirect `http://127.0.0.1:8765/callback`), Client ID и
+Secret — в `.env`. `python main.py auth` определяет grant сам: пробный запрос с неверным кодом → `invalid_grant` — вход через
+браузер (Authorization Code), `unauthorized_client` — Client Credentials без браузера (так зарегистрировано приложение этого
+аккаунта). Явно: `--grant authorization-code|client-credentials`. Токен — `data/token.json` (права 600 на POSIX), обновляется
+автоматически.
 
-| Grant приложения | Что происходит |
-|---|---|
-| `authorization-code` | Открывается браузер, локальный сервер `127.0.0.1:8765` принимает `code` (с проверкой `state`). Токен обновляется через refresh token автоматически. |
-| `client-credentials` | Браузер не нужен; токен выдаётся от имени владельца приложения. По истечении (10 ч) он перевыпускается автоматически. |
+## 5. Переменные `.env`
 
-Явный выбор: `--grant authorization-code` или `--grant client-credentials`. Токен хранится в `.secrets/token.json` с правами `600` (в Windows — правами профиля).
+Все переменные с комментариями и значениями по умолчанию — в `.env.example` (раздел 2.2 ТЗ):
+`STEPIK_CLIENT_ID`, `STEPIK_CLIENT_SECRET`, `STEPIK_REDIRECT_URI` (или `STEPIK_REDIRECT_URIS`), `STEPIK_API_BASE`, `COURSES_DIR`,
+`DATA_DIR`, `LOGS_DIR`, `BACKUPS_DIR`, `TOKEN_FILE`, `VIDEO_QUALITY`, `MAX_MEDIA_MB`, `MAX_VIDEO_MB`, `DOWNLOAD_WORKERS`, `API_RPS`,
+`HTTP_CONNECT_TIMEOUT`, `HTTP_READ_TIMEOUT`, `HTTP_MAX_RETRIES`, `CONFIRM_DOWNLOAD_GB`, `DISK_RESERVE_GB`, `DOWNLOAD_EXTENSIONS`,
+`WEB_HOST`, `WEB_PORT`, `DB_BACKUPS_KEEP`, `LOG_LEVEL`. Неверное значение — сообщение и код выхода 2.
 
-## Настройка `.env`
-
-```ini
-STEPIK_CLIENT_ID=...
-STEPIK_CLIENT_SECRET=...
-STEPIK_REDIRECT_URI=http://127.0.0.1:8765/callback   # поддерживается и STEPIK_REDIRECT_URIS
-
-REQUESTS_PER_SECOND=5     # лимит запросов к API
-DOWNLOAD_WORKERS=3        # параллельные загрузки
-VIDEO_QUALITY=720         # 360|540|720|1080|best|worst|любое число
-MAX_MEDIA_MB=50           # лимит изображения/вложения
-MAX_VIDEO_MB=0            # лимит видео (0 — без лимита)
-MIN_FREE_SPACE_MB=1024    # резерв свободного места при загрузке видео
-BACKUP_DIR=courses  DATA_DIR=data  CATALOG_DIR=.  LOG_DIR=logs  LOG_LEVEL=INFO
-REQUEST_TIMEOUT=30  MAX_RETRIES=5  AUTH_TIMEOUT=300
-```
-
-Шаблон — `.env.example`. В `.gitignore`: `.env`, `.secrets/`, `courses/`, `logs/`, `data/`, `COURSES.*`, `catalog.json`.
-
----
-
-## Команды
+## 6. Команды CLI
 
 ```bash
-python main.py auth                                 # авторизация
-python main.py courses [--scope enrolled|teaching|all] [--sort title|id|lessons|updated] [--desc] [--json]
-python main.py catalog [--sort title|id|access|progress|lessons|steps|updated|backup|size|authors] [--desc] [--no-access-check]
-python main.py info   --course-id 125248
-python main.py backup --course-id 125248 [--course-id 63054 ...]
-python main.py backup-all [--scope all]             # все курсы; полностью актуальные пропускаются
-python main.py sync [--course-id ID]                # синхронизация скачанных курсов
-python main.py status
-python main.py verify [--course-id ID] [--fix] [--rebuild-manifest]
-python main.py serve [--port 8000] [--host 0.0.0.0]
+python main.py auth [--grant authorization-code|client-credentials]
+python main.py courses [--scope enrolled|teaching|all]
+python main.py catalog [--scope ...] [--sort id|title|category|progress|access|size|last_sync] [--desc]   # синоним: check
+python main.py info --course-id ID
+python main.py backup --course-id ID [--course-id ID ...] [опции]
+python main.py backup-all [--scope ...] [опции]
+python main.py sync [--course-id ID ...] [опции]
+python main.py status [--course-id ID ...]
+python main.py verify [--course-id ID ...] [--fix] [--rebuild-manifest]
+python main.py serve [--host 127.0.0.1] [--port 8000] [--dev]
+python main.py export-progress [--out файл]
+python main.py import-progress файл
 ```
 
-Параметры `backup`, `backup-all` и `sync`:
+Опции загрузки: `--format json|markdown|both`, `--force`, `--retry-unavailable`, `--no-media`, `--no-video`, `--video-only`,
+`--video-quality <N>[p]|best|worst`, `--submissions`, `--dry-run`, `--yes`.
 
-| Параметр | Значение |
+Коды выхода: `0` успех; `1` часть объектов с ошибками (см. отчёт `logs/report_*.json`); `2` аргументы или конфигурация;
+`3` авторизация; `4` недостаточно места; `5` объём больше `CONFIRM_DOWNLOAD_GB` — нужен `--yes`; `130` прервано.
+
+## 7. Структура архива
+
+```
+courses/<course_id>_<slug>/
+├── course.json  syllabus.json  README.md  manifest.json
+├── lessons/<NNN>_<lesson_id>_<slug>/{lesson.json, lesson.md, steps/step_<NN>_<step_id>.{json,md,progress.json}}
+├── history/<step_id>/<update_date>.json      # прежние версии изменённых шагов
+├── images/<hash12>_<имя>.<ext>   attachments/<hash12>_<имя>.<ext>
+└── videos/<step_id>_<quality>p.mp4, <step_id>_thumb.<ext>, <step_id>_<lang>.<srt|vtt>
+```
+
+## 8. Видео
+
+Качество — ближайшее не выше заданного (если все выше — наименьшее), `best`/`worst`. Потоки HLS/DASH не загружаются
+(`protected_stream`). Перед загрузкой оценивается объём: размер с сервера (CDN Stepik не поддерживает HEAD — используется GET на
+1 байт), иначе оценка по битрейту. Не хватает места с учётом `DISK_RESERVE_GB` — код 4; объём больше `CONFIRM_DOWNLOAD_GB` —
+код 5 без `--yes`. Оценка без загрузки: `python main.py backup-all --dry-run`. Лимиты: `MAX_MEDIA_MB`, `MAX_VIDEO_MB`.
+
+## 9. Синхронизация и защита от повторной загрузки
+
+Все шаги курса запрашиваются батчами по 100 и сравниваются по `update_date`; изменённый шаг переписывается (старая версия — в
+`history/`), его медиа проверяются по размеру/ETag. Неизменённый курс — ни одного запроса к медиафайлам. Загрузка идёт в `*.part`
+с докачкой через `Range`, манифест пишется после каждого файла. Ничего не удаляется: исчезнувшее из API — `removed_upstream`.
+Статусы файлов: `downloaded`, `partial`, `outdated`, `missing`, `corrupted`, `unavailable` (с причиной), `removed_upstream`.
+Повреждённый манифест восстанавливается по файлам (`verify --rebuild-manifest` или автоматически). `backup-all` пропускает
+полностью актуальные курсы.
+
+## 10. Локальный сайт
+
+`python main.py serve` → http://127.0.0.1:8000. Курсы, оглавление, «Продолжить», шаги с ← →, видео с перемоткой, скоростью и
+субтитрами, KaTeX, highlight.js, ноутбуки `.ipynb` (без выполнения кода), «Пройдено», заметки и ответы, поиск, тёмная тема.
+С телефона: `python main.py serve --host 0.0.0.0` и `http://<IP-компьютера>:8000`. **Авторизации на сайте нет** — открывайте
+доступ только в доверенной сети. Swagger — только с `--dev`.
+
+## 11. Резервная копия прогресса и заметок
+
+`serve` при запуске копирует `data/learning.db` в `backups/` (хранятся `DB_BACKUPS_KEEP`). `export-progress` / `import-progress` —
+JSON с объединением записей по `updated_at`.
+
+## 12. Синхронизация по расписанию
+
+Без терминала `sync` пишет результат только в лог и отчёт. Linux/macOS (`crontab -e`):
+`30 3 * * * cd <папка проекта> && .venv/bin/python main.py sync`.
+Windows: Планировщик задач → «Создать простую задачу» → ежедневно → программа `.venv\Scripts\python.exe`, аргументы
+`main.py sync`, рабочая папка — папка проекта.
+
+## 13. Git
+
+В репозитории только код, тесты (синтетические фикстуры), статика и документация. Курсы, каталог, `data/`, `logs/`, `backups/`,
+`.env` и токен — в `.gitignore`: это авторский контент, гигабайты видео и секреты. Pre-commit hook отклоняет коммит с ними.
+Перед записью программа проверяет, что папки архива игнорируются (`git check-ignore`). Если файл курса попал в индекс:
+`git rm -r --cached <путь>` (с диска не удаляется); `python main.py status` подскажет.
+
+## 14. Зависимости
+
+`requests` — HTTP; `python-dotenv` — `.env`; `fastapi`, `uvicorn`, `jinja2` — сайт; `nh3` — санитизация HTML; `markdownify` —
+HTML → Markdown; `markdown-it-py` — Markdown-ячейки ноутбуков; `tqdm` — прогресс-бар; `beautifulsoup4` — разбор ссылок в HTML
+(ставится вместе с markdownify, см. DECISIONS). Разработка: `pytest`, `httpx`, `ruff`, `mypy`, `types-requests`.
+
+## 15. Ограничения API
+
+Варианты ответов тестов есть только в ваших существующих попытках (новые не создаются); эталонные ответы видны только автору;
+закрытые шаги (`block: null`) сохраняются с пометкой «недоступно»; потоковое видео не загружается; `/api/attachments` на
+проверенных курсах пуст — файлы берутся из ссылок в шагах; YouTube и веб-страницы остаются ссылками.
+
+## 16. Типичные ошибки
+
+| Ошибка | Что делать |
 |---|---|
-| `--format json\|markdown\|both` | что сохранять (по умолчанию both; сайту нужен JSON) |
-| `--force` | перекачать и перезаписать всё — **единственный** способ повторно скачать уже скачанное |
-| `--retry-unavailable` | повторить файлы со статусом `unavailable` |
-| `--no-media` | без изображений, вложений и видео |
-| `--no-video` / `--video-only` | без видео / только видео (и превью) |
-| `--video-quality 360\|540\|720\|1080\|best\|worst` | качество видео |
-| `--submissions` | сохранить мои попытки и решения (только чтение) |
-| `--dry-run` | показать, что будет скачано, и оценку объёма, ничего не скачивая и не записывая |
-| `-v` | подробный вывод (`python main.py -v sync`) |
-
-`check` — синоним `catalog`.
-
----
-
-## Структура архива
-
-```
-courses/
-└── 125248_osnovy-raboty-s-git-i-github/      # <id>_<транслит>; курс находится по id, переименование на Stepik не дублирует папку
-    ├── course.json  syllabus.json  progress.json  README.md  manifest.json
-    ├── lessons/
-    │   └── 001_vvedenie/                     # порядок как на Stepik
-    │       ├── lesson.json  lesson.md
-    │       └── steps/
-    │           ├── step_001.json  step_001.md
-    │           └── step_002.progress.json    # мои попытки и решения (--submissions)
-    ├── images/        <hash>_<имя>.<ext>
-    ├── attachments/   <hash>_<имя>.<ext>
-    ├── videos/        <step_id>_<качество>.mp4, <step_id>_thumb.jpg
-    └── history/       прежние версии изменённых шагов
-```
-
-`manifest.json` хранит для каждого файла путь, исходный URL, размер, SHA-256, дату загрузки, `update_date` объекта и статус
-(`downloaded`, `partial`, `outdated`, `missing`, `corrupted`, `unavailable` с причиной, `removed_upstream`). Там же лежат отметки
-об уроках и шагах (`update_date`, файлы) и история запусков.
-
----
-
-## Видео
-
-- Скачиваются прямые `mp4`-ссылки из `block.video.urls`, которые Stepik отдаёт по API. Потоки и защищённые видео пропускаются, причина пишется в отчёт.
-- Качество: ближайшее **не выше** заданного. Если все варианты выше — ближайшее выше. `best` — максимальное, `worst` — минимальное.
-- Превью сохраняется рядом: `videos/<step_id>_thumb.jpg`.
-- **Перед загрузкой** размер новых видео узнаётся через `HEAD` и сравнивается со свободным местом (с учётом `MIN_FREE_SPACE_MB`).
-  Если места не хватает, видео курса не скачиваются, а остальное скачивается.
-- Оценка для всех курсов без загрузки: `python main.py backup-all --dry-run`. Битрейт измеряется `HEAD`-запросами и пересчитывается на длительность.
-- Ранее скачанное видео другого качества не удаляется; Markdown и сайт показывают актуальное.
-
-## Синхронизация и защита от повторной загрузки
-
-- Все шаги курса запрашиваются батчами по 100 и сравниваются **по `update_date` каждого шага**. Изменился шаг — переписывается только он,
-  предыдущая версия копируется в `history/`, его медиа проверяются `HEAD`-запросом (ETag, Content-Length).
-- Файл не скачивается повторно, если в манифесте есть запись, файл существует, размер совпадает и исходный URL тот же
-  (без временных параметров подписи). Полный пересчёт SHA-256 делает только `verify`.
-- Медиа и манифест записываются после **каждого** файла; загрузка идёт в `*.part` и докачивается через `Range`.
-  После Ctrl+C или обрыва сети уже скачанное повторно не качается.
-- `backup-all` пропускает полностью актуальные курсы целиком (по `update_date` курса, статусам файлов и опциям) с сообщением «курс актуален, пропущен».
-  `sync` и `backup` всегда проверяют каждый шаг.
-- Мои решения (`--submissions`) перезапрашиваются только для шагов, у которых изменился прогресс.
-- **Ничего не удаляется**: исчезнувшие на Stepik уроки и шаги помечаются `removed_upstream`.
-- Если `manifest.json` пропал или повреждён, он восстанавливается по файлам на диске (автоматически или через `verify --rebuild-manifest`).
-- После `backup` и `sync` обновляются `COURSES.md` (локальные поля, без запросов к API) и поисковый индекс сайта.
-
-Рекомендуемый порядок: `catalog` → `backup-all --dry-run` → `backup-all` → дальше регулярно `sync`, иногда `verify`.
-
----
-
-## Локальный сайт
-
-```bash
-python main.py serve                    # http://127.0.0.1:8000
-python main.py serve --host 0.0.0.0     # доступ с телефона в домашней сети (выводится предупреждение)
-```
-
-С телефона откройте `http://<IP-компьютера>:8000`. IP в Linux покажет `hostname -I`, в Windows — `ipconfig`.
-Возможно, понадобится разрешить порт 8000 в файрволе.
-
-- **Главная**: карточки скачанных курсов с прогрессом и фильтром; ссылка на каталог всех курсов (сортировка кликом).
-- **Курс**: оглавление модулей и уроков, отметки пройденного, кнопка «Продолжить с места остановки».
-- **Урок**: шаги в боковой панели, «Назад/Далее» и клавиши ← →, ссылка «Открыть на Stepik».
-- **Видео**: HTML5-плеер с перемоткой (Range), выбор скорости, запоминание позиции.
-- **Код**: подсветка highlight.js и кнопка «Копировать». **Формулы**: KaTeX (`\(...\)`, `\[...\]`, `$$...$$`).
-- **Задания**: условие, примеры, шаблон кода, варианты ответа (с моим выбором), мои решения со Stepik.
-- **Прогресс и заметки**: «Шаг пройден» и «Мой ответ / заметка» хранятся в `data/learning.db`. Шаги, пройденные на Stepik, засчитываются автоматически.
-- **Поиск** по тексту всех скачанных шагов (SQLite FTS5).
-- Светлая и тёмная тема, адаптивная вёрстка.
-
-Безопасность: сайт читает только локальный архив и не обращается к API. HTML шагов очищается `nh3`: без скриптов, обработчиков, iframe.
-Действует строгая CSP, POST-запросы принимаются только от страниц самого сайта, отдача файлов ограничена папкой курса.
-
----
-
-## Возможные ошибки
-
-| Сообщение | Что делать |
-|---|---|
-| `Не заданы переменные STEPIK_CLIENT_ID…` | заполнить `.env` |
-| `Неверный STEPIK_CLIENT_ID или STEPIK_CLIENT_SECRET` | проверить значения в `.env` |
-| `unauthorized_client` | grant приложения не совпадает с запрошенным; запустить `auth` без `--grant` |
-| `Вы не авторизованы` / 401 | `python main.py auth` |
-| `403` у урока или шага | платный или закрытый контент; отмечается как недоступный, остальное сохраняется |
-| `Недостаточно места для видео` | освободить место, уменьшить `--video-quality` или запустить с `--no-video` |
-| `SSLError … повтор` / 429 / 5xx в логе | временные сбои; запрос повторяется с паузой |
-| изображение «недоступно (403)» | внешний хостинг запрещает загрузку; в Markdown остаётся ссылка. Повторить: `--retry-unavailable` |
-| `verify`: «повреждён» или «отсутствует» | `python main.py verify --fix` перекачает только эти файлы |
-| на сайте «В уроке нет сохранённых шагов» | курс скачан с `--format markdown`; перекачать с `--format both` |
-
-Подробный лог — `logs/stepik_backup.log` (токены маскируются), отчёты запусков — `logs/report_*.json`.
-
-## Ограничения API и что нельзя скачать
-
-- Варианты ответов (choice, matching, sorting) приходят только внутри **моих попыток** (`attempt.dataset`). Новые попытки не создаются,
-  поэтому варианты сохраняются, только если попытка уже была (`--submissions`).
-- Эталонные ответы и проверяющие тесты (`block.source`) доступны только автору курса.
-- Если API отдаёт шаг без содержимого (`block: null`, например в некупленном платном курсе), шаг помечается «содержимое недоступно».
-  На курсах этого аккаунта такого не встретилось: все 90 доступны полностью.
-- CDN видео не поддерживает `HEAD` (405). Размер узнаётся `GET`-запросом на 1 байт (`Range: bytes=0-0`).
-- Видео без прямой ссылки на файл (потоки, защищённые) не скачиваются. YouTube и прочие внешние страницы сохраняются как ссылки
-  (список — в отчёте, `external_links`).
-- Для каждого шага сохраняются последние 20 попыток и 20 решений.
-
-## Тесты
-
-```bash
-python -m pytest -q
-```
-
-Тесты работают на фейковом in-memory API и не обращаются к сети. Они покрывают: авторизацию, API-клиент (retry, 401, 429, пагинация,
-батчи, лимитер, HEAD и Range), Markdown, манифест и инкрементальность (повторный backup без загрузок, изменённый шаг,
-удалённый файл, докачку, `verify --fix`, восстановление манифеста, `removed_upstream`, dry-run, проверку места),
-каталог, санитизацию HTML и страницы сайта (включая Range-ответы для видео).
+| `401` / «Выполните python main.py auth» | `python main.py auth` |
+| `unauthorized_client` | запустить `auth` без `--grant` |
+| `403` у курса или файла | нет доступа (платный/закрытый контент); остальное сохраняется |
+| код 4 «Недостаточно места» | освободить место, понизить `--video-quality`, `--no-video` |
+| прерванная загрузка | запустить ту же команду снова — `.part` докачается |
+| повреждённый манифест | `python main.py verify --rebuild-manifest` |
+| порт занят | `python main.py serve --port 8001` |
