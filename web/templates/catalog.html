@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Каталог{% endblock %}
+{% block content %}
+<h1>Все мои курсы</h1>
+{% if not data.courses %}
+  <p class="muted">Каталог ещё не создан. Выполните <code>python main.py catalog</code>.</p>
+{% else %}
+  <p class="muted">Обновлено {{ data.generated_at[:16]|replace('T', ' ') }} · всего {{ data.summary.total }} · скачано {{ data.summary.downloaded }} · архив {{ data.summary.size_mb }} МБ</p>
+  <input type="search" id="table-filter" class="filter" placeholder="Фильтр…" aria-label="Фильтр">
+  <div class="table-wrap">
+  <table class="sortable" id="catalog">
+    <thead><tr>
+      <th data-type="n">ID</th><th>Курс</th><th>Авторы</th><th data-type="n">Уроков</th><th data-type="n">Шагов</th>
+      <th data-type="n">Прогресс, %</th><th>Доступ</th><th>Копия</th><th data-type="n">МБ</th>
+    </tr></thead>
+    <tbody>
+    {% for r in data.courses %}
+      <tr>
+        <td class="n">{{ r.id }}</td>
+        <td>{% if r.id in local_ids %}<a href="/course/{{ r.id }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
+            · <a class="small" href="{{ r.url }}" rel="noopener noreferrer">Stepik ↗</a></td>
+        <td class="small">{{ (r.authors or [])|join(', ') }}</td>
+        <td class="n">{{ r.lessons or 0 }}</td>
+        <td class="n">{{ r.steps or '' }}</td>
+        <td class="n" data-v="{{ r.progress.pct or 0 }}">{% if r.progress.total %}{{ r.progress.passed or 0 }}/{{ r.progress.total }} ({{ r.progress.pct }}%){% else %}—{% endif %}</td>
+        <td title="{{ r.access.note if r.access else '' }}">{{ r.access.status if r.access and r.access.status else '—' }}</td>
+        <td>{{ r.backup.state if r.backup else 'не скачан' }}</td>
+        <td class="n">{{ r.backup.size_mb if r.backup and r.backup.size_mb else '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+{% endif %}
+{% endblock %}

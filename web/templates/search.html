@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Поиск{% endblock %}
+{% block content %}
+<h1>Поиск</h1>
+{% if q %}
+  <p class="muted">По запросу «{{ q }}» найдено: {{ results|length }}{% if results|length == 50 %}+ (показаны первые 50){% endif %}</p>
+  <ol class="results">
+  {% for r in results %}
+    <li>
+      <a href="/course/{{ r.course_id }}/lesson/{{ r.lesson_id }}/step/{{ r.position }}">{{ r.lesson_title }} — шаг {{ r.position }}</a>
+      <div class="small muted">{{ r.course_title }}</div>
+      <p class="snippet">{{ r.snip_html|safe }}</p>
+    </li>
+  {% endfor %}
+  </ol>
+{% else %}
+  <p class="muted">Введите запрос в поле поиска вверху.</p>
+{% endif %}
+{% endblock %}

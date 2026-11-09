@@ -1,0 +1,36 @@
+# --- secrets ---
+.env
+.env.*
+!.env.example
+*.token*
+.secrets/
+
+# --- downloaded courses and everything derived from them (never in Git) ---
+courses/
+COURSES.md
+COURSES.html
+catalog.json
+*.mp4
+*.webm
+*.srt
+*.vtt
+
+# --- local state ---
+data/
+logs/
+backups/
+*.part
+*.bak
+*.tmp
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.vscode/
+.idea/
+.stepik/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}{{ lesson.title }} — шаг {{ pos }}{% endblock %}
+{% block main_class %}layout{% endblock %}
+{% block content %}
+<aside class="sidebar" aria-label="Шаги урока">
+  <a class="back" href="/course/{{ course.id }}">← {{ course.title }}</a>
+  <div class="muted small">Урок {{ lesson_index }} из {{ lesson_count }} · {{ lesson.section_title }}</div>
+  <h2 class="lesson-title">{{ lesson.title }}</h2>
+  <ol class="step-list">
+  {% for s in steps %}
+    {% set b = s.block or {} %}
+    <li class="{% if loop.index == pos %}current{% endif %} {% if s.id in done_ids %}done{% endif %}">
+      <a href="/course/{{ course.id }}/lesson/{{ lesson.id }}/step/{{ loop.index }}" title="{{ b.name or 'недоступен' }}">
+        <span class="step-num">{{ loop.index }}</span>
+        <span class="step-type">{{ {'text':'Теория','video':'Видео','code':'Код','choice':'Тест','string':'Ответ','number':'Число','matching':'Сопоставление','sorting':'Сортировка','free-answer':'Свободный ответ','sql':'SQL','table':'Таблица','fill-blanks':'Пропуски','math':'Формула'}.get(b.name, b.name or '—') }}</span>
+        {% if s.id in done_ids %}<span class="tick" aria-label="пройдено">✓</span>{% endif %}
+        {% if s.id in noted %}<span class="note-dot" title="есть заметка">✎</span>{% endif %}
+      </a>
+    </li>
+  {% endfor %}
+  </ol>
+</aside>
+
+<article class="step" id="step"
+  data-course="{{ course.id }}" data-lesson="{{ lesson.id }}" data-step="{{ step.id }}"
+  data-prev="{{ prev_url or '' }}" data-next="{{ next_url or '' }}">
+  <header class="step-head">
+    <div>
+      <div class="muted small">Шаг {{ pos }} из {{ steps|length }} · {{ step.label }}</div>
+      <h1>{{ lesson.title }}</h1>
+    </div>
+    <a class="small" href="{{ step.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a>
+  </header>
+
+  {% if step.locked %}
+    <div class="notice">Stepik не выдал содержимое этого шага (платный или закрытый контент).</div>
+  {% endif %}
+
+  {% if step.video %}
+  <section class="video-block">
+    {% if step.video.src %}
+      <video id="player" controls preload="metadata" src="{{ step.video.src }}" {% if step.video.poster %}poster="{{ step.video.poster }}"{% endif %} data-start="{{ video_pos }}"></video>
+      <div class="video-tools">
+        <label>Скорость
+          <select id="speed">
+            {% for r in [0.75, 1, 1.25, 1.5, 1.75, 2] %}<option value="{{ r }}" {% if r == 1 %}selected{% endif %}>{{ r }}×</option>{% endfor %}
+          </select>
+        </label>
+        {% if step.video.duration %}<span class="muted small">Длительность {{ (step.video.duration // 60)|int }}:{{ '%02d' % (step.video.duration % 60) }}</span>{% endif %}
+      </div>
+    {% else %}
+      {% if step.video.poster %}<img src="{{ step.video.poster }}" alt="Превью видео">{% endif %}
+      <p class="notice">Видео не скачано. Скачать: <code>python main.py backup --course-id {{ course.id }}</code></p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <div class="content">{{ step.html|safe }}</div>
+
+  {% if step.code %}
+  <section class="task">
+    {% if step.code.limits %}<p class="small muted">Ограничения: {% if step.code.limits.execution_time_limit %}время {{ step.code.limits.execution_time_limit }} с{% endif %}{% if step.code.limits.execution_memory_limit %}, память {{ step.code.limits.execution_memory_limit }} МБ{% endif %}</p>{% endif %}
+    {% for s in step.code.samples %}
+      <div class="samples">
+        <div><h3>Пример {{ loop.index }} — ввод</h3><pre><code class="nohighlight">{{ s[0] }}</code></pre></div>
+        <div><h3>Вывод</h3><pre><code class="nohighlight">{{ s[1] }}</code></pre></div>
+      </div>
+    {% endfor %}
+    {% for t in step.code.templates %}
+      <h3>Шаблон кода · {{ t.lang }}</h3>
+      <pre><code class="{% if t.hl %}language-{{ t.hl }}{% endif %}">{{ t.code }}</code></pre>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if step.choice %}
+  <section class="task">
+    <h3>Варианты ответа{% if step.choice.multiple %} (несколько){% endif %}{% if step.choice.status %} · мой ответ: <span class="status-{{ step.choice.status }}">{{ step.choice.status }}</span>{% endif %}</h3>
+    <ul class="options">
+    {% for o in step.choice.options %}<li class="{% if o.chosen %}chosen{% endif %}"><span class="box">{% if o.chosen %}✓{% endif %}</span><div>{{ o.html|safe }}</div></li>{% endfor %}
+    </ul>
+  </section>
+  {% elif step.type == 'choice' %}
+  <p class="notice small">Варианты ответа выдаются только при попытке решения; попыток в архиве нет.</p>
+  {% endif %}
+
+  {% if step.pairs %}
+  <section class="task"><h3>Пары для сопоставления</h3>
+    <table class="pairs">{% for p in step.pairs %}<tr><td>{{ p.first|safe }}</td><td>{{ p.second|safe }}</td></tr>{% endfor %}</table>
+  </section>
+  {% endif %}
+  {% if step.sorting %}
+  <section class="task"><h3>Элементы для сортировки</h3><ol>{% for o in step.sorting %}<li>{{ o|safe }}</li>{% endfor %}</ol></section>
+  {% endif %}
+  {% if step.raw %}
+  <details class="task"><summary>Параметры задания (JSON)</summary><pre><code class="language-json">{{ step.raw }}</code></pre></details>
+  {% endif %}
+
+  {% if step.submissions %}
+  <details class="task"><summary>Мои решения на Stepik ({{ step.submissions|length }})</summary>
+    {% for s in step.submissions %}
+      <p class="small"><strong>{{ s.time }}</strong> — <span class="status-{{ s.status }}">{{ s.status }}</span></p>
+      {% if s.code %}<pre><code class="{% if s.lang %}language-{{ s.lang }}{% endif %}">{{ s.code }}</code></pre>{% elif s.reply %}<pre><code class="language-json">{{ s.reply }}</code></pre>{% endif %}
+    {% endfor %}
+  </details>
+  {% endif %}
+
+  <section class="mine">
+    <label class="done-toggle"><input type="checkbox" id="done" {% if step.id in local_done %}checked{% endif %}> Шаг пройден</label>
+    {% if step.id in stepik_passed %}<span class="badge">✓ пройден на Stepik</span>{% endif %}
+    <label for="note" class="note-label">Мой ответ / заметка</label>
+    <textarea id="note" rows="4" placeholder="Сохраняется автоматически в data/learning.db">{{ note }}</textarea>
+    <span class="small muted" id="note-status"></span>
+  </section>
+
+  <nav class="pager">
+    {% if prev_url %}<a class="btn" href="{{ prev_url }}">← Назад</a>{% else %}<span></span>{% endif %}
+    <span class="muted small">← → для навигации</span>
+    {% if next_url %}<a class="btn btn-primary" href="{{ next_url }}">Далее →</a>{% else %}<a class="btn" href="/course/{{ course.id }}">К оглавлению</a>{% endif %}
+  </nav>
+</article>
+{% endblock %}

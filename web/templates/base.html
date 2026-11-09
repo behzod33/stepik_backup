@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Мои курсы{% endblock %} · Stepik офлайн</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/vendor/highlight/github.min.css" id="hl-light">
+<link rel="stylesheet" href="/static/vendor/highlight/github-dark.min.css" id="hl-dark" disabled>
+<link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">📚 <span>Stepik офлайн</span></a>
+  <form class="search" action="/search" method="get" role="search">
+    <input type="search" name="q" value="{{ q|default('') }}" placeholder="Поиск по всем шагам…" aria-label="Поиск">
+  </form>
+  <nav class="nav">
+    <a href="/catalog">Каталог</a>
+    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Сменить тему" title="Светлая/тёмная тема">◐</button>
+  </nav>
+</header>
+<main class="{% block main_class %}container{% endblock %}">
+{% block content %}{% endblock %}
+</main>
+<script src="/static/vendor/highlight/highlight.min.js"></script>
+<script src="/static/vendor/katex/katex.min.js"></script>
+<script src="/static/vendor/katex/contrib/auto-render.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

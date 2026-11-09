@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Мои курсы{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Мои курсы</h1>
+  <p class="muted">Скачано курсов: {{ cards|length }}{% if catalog %} из {{ catalog.summary.total }} доступных · архив {{ catalog.summary.size_mb }} МБ{% endif %}</p>
+  <input type="search" id="course-filter" class="filter" placeholder="Фильтр по названию…" aria-label="Фильтр по названию">
+</div>
+{% if not cards %}
+<div class="empty">
+  <p>В архиве пока нет курсов.</p>
+  <p>Скачайте курс командой <code>python main.py backup --course-id ID</code>, список доступных — <code>python main.py catalog</code>.</p>
+</div>
+{% endif %}
+<div class="cards">
+{% for c in cards %}
+  <article class="card" data-title="{{ c.course.title|lower }}">
+    <a class="card-cover" href="/course/{{ c.course.id }}">
+      {% if c.cover %}<img src="{{ c.cover }}" alt="" loading="lazy">{% else %}<span class="cover-ph">{{ c.course.title[:1] }}</span>{% endif %}
+    </a>
+    <div class="card-body">
+      <h2><a href="/course/{{ c.course.id }}">{{ c.course.title }}</a></h2>
+      <p class="muted small">{{ c.course.lessons|length }} уроков · {{ c.progress.total }} шагов</p>
+      <div class="bar" role="progressbar" aria-valuenow="{{ c.progress.pct }}" aria-valuemin="0" aria-valuemax="100"><span data-pct="{{ c.progress.pct }}"></span></div>
+      <p class="small">{{ c.progress.done }} / {{ c.progress.total }} пройдено ({{ c.progress.pct }}%)</p>
+      <a class="btn" href="/course/{{ c.course.id }}/continue">{% if c.has_position %}Продолжить{% else %}Начать{% endif %}</a>
+    </div>
+  </article>
+{% endfor %}
+</div>
+{% endblock %}
