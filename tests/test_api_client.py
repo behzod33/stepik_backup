@@ -59,6 +59,38 @@ def test_429_waits_retry_after() -> None:
     assert 7.0 in sleeps
 
 
+def test_file_with_long_retry_after_is_not_retried() -> None:
+    """Сервер файла просит ждать 6 часов — ошибка сразу, без паузы и повторных запросов."""
+    client, session, sleeps = build_client(lambda call: FakeResponse(429, {}, headers={'Retry-After': '21600'}))
+
+    with pytest.raises(ApiError):
+        client.probe_size('https://example.com/file.txt')
+    with pytest.raises(ApiError):
+        client.open_download('https://example.com/file.txt')
+
+    assert len(session.calls) == 2 and sleeps == []
+
+
+def test_file_with_short_retry_after_is_retried() -> None:
+    """Сервер файла просит ждать 60 секунд — пауза и повтор."""
+    responses = [FakeResponse(429, {}, headers={'Retry-After': '60'}), FakeResponse(200, {'ok': 1})]
+    client, _, sleeps = build_client(lambda call: responses.pop(0))
+
+    client.open_download('https://example.com/file.txt')
+
+    assert 60.0 in sleeps
+
+
+def test_api_waits_long_retry_after() -> None:
+    """Для запросов к API Stepik пауза из Retry-After не ограничена."""
+    responses = [FakeResponse(429, {}, headers={'Retry-After': '600'}), FakeResponse(200, {'ok': 1})]
+    client, _, sleeps = build_client(lambda call: responses.pop(0))
+
+    client.get_json('x')
+
+    assert 600.0 in sleeps
+
+
 def test_backoff_gives_up_after_max_retries() -> None:
     """После HTTP_MAX_RETRIES повторов — ошибка."""
     client, session, _ = build_client(lambda call: FakeResponse(503, {}))

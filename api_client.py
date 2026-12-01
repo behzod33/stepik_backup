@@ -167,8 +167,10 @@ class ApiClient:
                 has_refreshed = True
                 self._refresh_token()
                 continue
-            if response.status_code in RETRY_STATUSES and attempt < config.HTTP_MAX_RETRIES:
-                self._wait_before_retry(attempt, response.headers.get('Retry-After'), url)
+            retry_after = response.headers.get('Retry-After')
+            is_retry_status = response.status_code in RETRY_STATUSES and attempt < config.HTTP_MAX_RETRIES
+            if is_retry_status and not _is_file_wait_too_long(spec, retry_after):
+                self._wait_before_retry(attempt, retry_after, url)
                 response.close()
                 continue
             return _check_status(response, url)
@@ -234,6 +236,12 @@ class ApiClient:
             delay = min(MAX_BACKOFF_SECONDS, 2**attempt) + random.uniform(0, 1)
         logger.warning('Повтор запроса %s через %.1f с (попытка %d)', _short(url), delay, attempt + 1)
         self.sleep(delay)
+
+
+def _is_file_wait_too_long(spec: RequestSpec, retry_after: str | None) -> bool:
+    # сторонний сервер может попросить ждать часами: один файл не должен останавливать остальные
+    seconds_text = (retry_after or '').strip()
+    return not spec.is_api and seconds_text.isdigit() and int(seconds_text) > MAX_BACKOFF_SECONDS
 
 
 def _check_status(response: requests.Response, url: str) -> requests.Response:
