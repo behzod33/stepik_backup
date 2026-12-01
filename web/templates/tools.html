@@ -1,39 +1,107 @@
 {% extends "base.html" %}
+{% from "_tool_param.html" import tool_param %}
 {% block title %}Команды{% endblock %}
+{% block main_class %}container container-wide{% endblock %}
 {% block content %}
-<h1>Команды</h1>
-<p class="muted">Одновременно выполняется одна команда. Команды, которым нужен Stepik, работают только с интернетом.</p>
-<section class="job">
-  <div class="job-head">
-    <strong id="job-status" role="status">Команды ещё не запускались</strong>
-    <button type="button" class="btn" id="job-stop" hidden>Остановить</button>
-  </div>
-  <pre id="job-output" class="nohighlight" tabindex="0" aria-label="Вывод команды"></pre>
-</section>
-<div class="tools">
-{% for command in commands %}
-  <form class="tool" data-command="{{ command.key }}" data-title="{{ command.title }}" data-confirm="{{ command.confirm }}">
-    <h2>{{ command.title }}</h2>
-    {% for param in command.params %}
-      {% if param.kind == 'flag' %}
-      <label class="tool-flag"><input type="checkbox" name="{{ param.name }}" {% if param.is_checked %}checked{% endif %}> {{ param.label }}</label>
-      {% elif param.kind in ('choice', 'progress_file') %}
-      {% set options = param.choices if param.kind == 'choice' else progress_files %}
-      <label>{{ param.label }}
-        <select name="{{ param.name }}" {% if param.is_required %}required{% endif %}>
-          <option value="">{{ 'выберите файл' if param.is_required else 'по умолчанию' }}</option>
-          {% for option in options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
-        </select>
-      </label>
-      {% else %}
-      <label>{{ param.label }}
-        <input type="text" name="{{ param.name }}" maxlength="200" {% if param.is_required %}required{% endif %}>
-      </label>
-      {% endif %}
-    {% endfor %}
-    <button type="submit" class="btn">Запустить</button>
-  </form>
-{% endfor %}
+<div class="page-head">
+  <div><h1>Команды</h1><p class="muted">Управляйте копиями курсов без терминала. Одновременно выполняется одна команда.</p></div>
 </div>
+<div class="stats">
+  <div class="stat"><strong>{{ downloaded }}</strong><span>скачано курсов</span></div>
+  <div class="stat"><strong>{{ archive_size }}</strong><span>размер копий по каталогу</span></div>
+  <div class="stat"><strong>{{ free_space }}</strong><span>свободно на диске</span></div>
+  <div class="stat"><strong class="stat-text">{{ catalog_time or 'ещё нет' }}</strong><span>каталог обновлён</span></div>
+</div>
+<div class="tools-layout">
+  <nav class="tool-nav" aria-label="Список команд">
+    <input type="search" id="tool-filter" placeholder="Найти команду" aria-label="Найти команду" autocomplete="off">
+    {% for group, commands in groups %}
+    <div class="tool-group">
+      <h2>{{ group }}</h2>
+      {% for command in commands %}
+      <button type="button" data-select="{{ command.key }}" data-search="{{ (command.title ~ ' ' ~ info[command.key].description ~ ' ' ~ command.key)|lower }}">{{ command.title }}</button>
+      {% endfor %}
+    </div>
+    {% endfor %}
+    <p class="muted small" id="tool-filter-empty" hidden>Ничего не найдено</p>
+  </nav>
+  <div class="tool-main">
+    {% for group, commands in groups %}{% for command in commands %}
+    {% set details = info[command.key] %}
+    <form class="tool" data-command="{{ command.key }}" data-title="{{ command.title }}" data-confirm="{{ command.confirm }}" data-confirm-flags="{{ details.confirm_flags|join(',') }}" data-result-url="{{ details.result_url }}" novalidate hidden>
+      <div class="tool-title">
+        <h2 tabindex="-1">{{ command.title }}</h2>
+        <p class="badges">
+          <span class="badge">{{ 'нужен интернет' if details.is_online else 'работает без интернета' }}</span>
+          {% if details.effect %}<span class="badge badge-warning">{{ details.effect }}</span>{% endif %}
+        </p>
+      </div>
+      <p>{{ details.description }}</p>
+      {% set main_params = command.params|rejectattr('name', 'in', advanced)|list %}
+      <div class="tool-fields">
+      {% for param in main_params if param.kind != 'flag' %}<div class="tool-field{% if param.kind == 'ids' %} tool-field-wide{% endif %}">{{ tool_param(command, param, details, hints, labels, progress_files) }}</div>{% endfor %}
+      </div>
+      {% if main_params|selectattr('kind', 'equalto', 'flag')|list %}
+      <div class="tool-flags">{% for param in main_params if param.kind == 'flag' %}{{ tool_param(command, param, details, hints, labels, progress_files) }}{% endfor %}</div>
+      {% endif %}
+      {% if command.params|selectattr('name', 'in', advanced)|list %}
+      <details class="tool-advanced"><summary>Дополнительно</summary>
+        <div class="tool-fields">
+        {% for param in command.params if param.name in advanced %}<div class="tool-field">{{ tool_param(command, param, details, hints, labels, progress_files) }}</div>{% endfor %}
+        </div>
+      </details>
+      {% endif %}
+      <p class="tool-error" role="alert" hidden></p>
+      <div class="tool-run">
+        <button type="submit" class="btn btn-primary">Запустить</button>
+        <button type="button" class="link-btn tool-reset">Сбросить</button>
+      </div>
+      <details class="tool-preview"><summary>Команда для терминала</summary>
+        <div class="row"><code class="preview-text"></code><button type="button" class="btn copy-preview">Копировать</button></div>
+      </details>
+    </form>
+    {% endfor %}{% endfor %}
+
+    <section class="job" id="job" aria-labelledby="job-title" data-state="">
+      <div class="job-head">
+        <div>
+          <h2 id="job-title">Вывод</h2>
+          <p id="job-status" role="status">Команды ещё не запускались</p>
+        </div>
+        <span class="job-time" id="job-time"></span>
+      </div>
+      <div class="job-progress" id="job-progress" role="progressbar" aria-label="Команда выполняется" hidden><span></span></div>
+      <pre id="job-output" class="nohighlight" tabindex="0" aria-label="Вывод команды"></pre>
+      <div class="row job-tools">
+        <button type="button" class="btn btn-danger" id="job-stop" hidden>Остановить</button>
+        <button type="button" class="btn btn-primary" id="job-continue" hidden>Перейти к запуску без проверки</button>
+        <a class="btn" id="job-result" hidden>Посмотреть результат</a>
+        <button type="button" class="btn" id="job-copy" disabled>Копировать вывод</button>
+        <button type="button" class="btn" id="job-save" disabled>Сохранить в файл</button>
+        <label class="check"><input type="checkbox" id="job-follow" checked> Прокручивать вниз</label>
+      </div>
+    </section>
+  </div>
+</div>
+<div class="runs">
+  <section class="task"><h2>История</h2>
+    <p class="small muted">До 20 последних запусков с этой страницы. После перезапуска сайта список очистится.</p>
+    <ol class="run-list" id="job-history"></ol>
+  </section>
+  <section class="task"><div class="page-head"><h2>Отчёты</h2><button type="button" class="link-btn" id="reports-reload">Обновить</button></div>
+    <p class="small muted">До 10 последних отчётов, в том числе о запусках из терминала. Их создают не все команды.</p>
+    <ol class="run-list" id="reports"></ol>
+  </section>
+</div>
+<dialog class="confirm-dialog" id="confirm-dialog" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <p id="confirm-courses" class="small"></p>
+    <pre><code class="nohighlight" id="confirm-command"></code></pre>
+    <div class="row"><button class="btn" value="cancel" autofocus>Отмена</button><button class="btn btn-primary" value="run">Запустить</button></div>
+  </form>
+</dialog>
+<script type="application/json" id="courses-data">{{ courses|tojson }}</script>
 {% endblock %}
 {% block scripts %}<script src="/static/js/tools.js"></script>{% endblock %}

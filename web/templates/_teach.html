@@ -1,0 +1,9 @@
+{# Кнопки «выше», «ниже» и «убрать» для модуля, урока или шага #}
+{% macro item_actions(course_id, kind, item_id, title) %}
+{% set api = '/api/teach/courses/' ~ course_id ~ '/items/' ~ kind ~ '/' ~ item_id %}
+<span class="item-actions">
+  <button type="button" class="icon-btn" data-api="{{ api }}/move" data-method="POST" data-offset="-1" aria-label="Выше: {{ title }}" title="Выше">↑</button>
+  <button type="button" class="icon-btn" data-api="{{ api }}/move" data-method="POST" data-offset="1" aria-label="Ниже: {{ title }}" title="Ниже">↓</button>
+  <button type="button" class="icon-btn" data-api="{{ api }}" data-method="DELETE" data-confirm="Убрать «{{ title }}» из курса? Файлы останутся на диске." aria-label="Убрать: {{ title }}" title="Убрать">✕</button>
+</span>
+{% endmacro %}

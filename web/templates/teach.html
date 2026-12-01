@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Преподавание{% endblock %}
+{% block content %}
+<h1>Преподавание</h1>
+<p class="muted">Свои курсы хранятся только на этом компьютере и не отправляются на Stepik.</p>
+<div class="cards">
+{% for c in courses %}
+  <article class="card">
+    <h2><a href="/teach/{{ c.course_id }}">{{ c.title }}</a></h2>
+    <p class="muted small">{{ c.lessons }} уроков · {{ c.steps }} шагов</p>
+    <div class="row"><a class="btn btn-primary" href="/teach/{{ c.course_id }}">Редактировать</a><a class="btn" href="{{ c.url }}">Открыть</a></div>
+  </article>
+{% endfor %}
+</div>
+<form class="task form" data-api="/api/teach/courses" data-method="POST">
+  <h2>Новый курс</h2>
+  <label>Название <input type="text" name="title" required maxlength="200"></label>
+  <label>Краткое описание <textarea name="summary" rows="3" maxlength="100000"></textarea></label>
+  <button type="submit" class="btn btn-primary">Создать курс</button>
+</form>
+<p id="teach-status" class="status-line" role="status"></p>
+{% endblock %}
+{% block scripts %}<script src="/static/js/teach.js"></script>{% endblock %}

@@ -6,21 +6,27 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from web import store
+import config
+from exporters.course_groups import GROUP_TITLES
+from web import learning_store, store
 from web.archive import CourseArchive, LessonEntry, find_lesson, find_step_in_lesson
+from web.catalog_view import build_catalog_cards, build_catalog_stats
 from web.deps import NOT_FOUND, TEMPLATES, ConnectionDep, PathsDep, get_paths, require_course
+from web.formatting import format_time
 from web.notebook import render_notebook
 from web.render import is_notebook_file
 from web.routes.media import resolve_media_path
+from web.routes.tools import is_local_request
+from web.search import refresh_search_index
 from web.step_view import STEP_TYPE_LABELS, build_step_view
 from web.views import (
-    ACCESS_LABELS,
-    BACKUP_STATUS_LABELS,
     build_course_detail,
     build_course_summary,
     build_search_hits,
+    build_shelves,
     find_lesson_start_url,
     find_passed_steps,
+    find_wished_catalog_rows,
     list_course_summaries,
     read_access_statuses,
     read_catalog,
@@ -32,14 +38,33 @@ SEARCH_PAGE_LIMIT = 50
 MAX_QUERY_LENGTH = 200
 REDIRECT_STATUS = 303
 UNPROCESSABLE = 422
+TAB_TITLES = {
+    'all': 'Все',
+    'progress': 'Прохожу',
+    'finished': 'Пройдено',
+    'favorite': 'Избранное',
+    'wishlist': 'Хочу пройти',
+    'archive': 'Архив',
+}
 
 
 @router.get('/', response_class=HTMLResponse)
-def index_page(request: Request, paths: PathsDep, connection: ConnectionDep) -> Response:
-    """Карточки загруженных курсов с прогрессом и фильтром по названию."""
-    summaries = list_course_summaries(connection, paths.courses_dir, paths.catalog_dir)
+def index_page(request: Request, paths: PathsDep, connection: ConnectionDep, tab: str = 'all') -> Response:
+    """Карточки курсов по вкладкам с прогрессом, фильтром по названию и сортировкой."""
+    summaries = list_course_summaries(connection, paths.course_roots, paths.catalog_dir)
     catalog = read_catalog(paths.catalog_dir)
-    context = {'courses': summaries, 'catalog_summary': catalog.get('summary') or {}}
+    shelves = build_shelves(summaries)
+    current_tab = tab if tab in shelves else 'all'
+    wished_rows = find_wished_catalog_rows(connection, summaries, catalog)
+    counts = {name: len(courses) for name, courses in shelves.items()}
+    counts['wishlist'] += len(wished_rows)
+    context = {
+        'courses': shelves[current_tab],
+        'wished_rows': wished_rows if current_tab == 'wishlist' else [],
+        'tab': current_tab,
+        'tabs': [(name, title, counts[name]) for name, title in TAB_TITLES.items()],
+        'catalog_summary': catalog.get('summary') or {},
+    }
     return TEMPLATES.TemplateResponse(request, 'index.html', context)
 
 
@@ -47,15 +72,15 @@ def index_page(request: Request, paths: PathsDep, connection: ConnectionDep) -> 
 def catalog_page(request: Request, paths: PathsDep, connection: ConnectionDep) -> Response:
     """Каталог всех доступных курсов из catalog.json, включая незагруженные."""
     catalog = read_catalog(paths.catalog_dir)
-    local_ids = {
-        summary.course_id for summary in list_course_summaries(connection, paths.courses_dir, paths.catalog_dir)
-    }
+    summaries = list_course_summaries(connection, (paths.courses_dir,), paths.catalog_dir)
+    cards = build_catalog_cards(catalog, summaries, learning_store.list_wishlist_ids(connection))
     context = {
-        'summary': catalog.get('summary') or {},
-        'courses': catalog.get('courses') or [],
-        'local_ids': local_ids,
-        'access_labels': ACCESS_LABELS,
-        'backup_labels': BACKUP_STATUS_LABELS,
+        'cards': cards,
+        'stats': build_catalog_stats(cards),
+        'generated_at': format_time(str((catalog.get('summary') or {}).get('generated_at') or '')),
+        'groups': GROUP_TITLES,
+        # команды доступны только на этом компьютере, на других устройствах кнопок скачивания нет
+        'can_run': is_local_request(request),
     }
     return TEMPLATES.TemplateResponse(request, 'catalog.html', context)
 
@@ -99,10 +124,11 @@ def step_page(
     context = {
         'course': course,
         'lesson': lesson,
-        'lesson_index': course.lessons.index(lesson) + 1,
-        'lesson_count': len(course.lessons),
+        'detail': build_course_detail(connection, course),
+        'summary': build_course_summary(connection, course, access=None),
         'sidebar': _build_sidebar(connection, course, lesson),
         'step': build_step_view(connection, course, lesson, step),
+        'is_python_enabled': config.PYODIDE_ENABLED,
     }
     return TEMPLATES.TemplateResponse(request, 'step.html', context)
 
@@ -136,7 +162,8 @@ def search_page(
     query: Annotated[str, Query(alias='q', max_length=MAX_QUERY_LENGTH)] = '',
 ) -> Response:
     """Результаты полнотекстового поиска с фрагментом текста и ссылкой на шаг."""
-    hits = build_search_hits(connection, paths.courses_dir, query, SEARCH_PAGE_LIMIT) if query.strip() else []
+    refresh_search_index(connection, paths.db_path, paths.course_roots)
+    hits = build_search_hits(connection, paths.course_roots, query, SEARCH_PAGE_LIMIT) if query.strip() else []
     context = {'q': query, 'hits': hits, 'limit': SEARCH_PAGE_LIMIT}
     return TEMPLATES.TemplateResponse(request, 'search.html', context)
 
@@ -149,6 +176,7 @@ def _build_sidebar(connection: sqlite3.Connection, course: CourseArchive, lesson
         {
             'position': step['position'],
             'step_id': step['step_id'],
+            'type': step['type'],
             'type_label': STEP_TYPE_LABELS.get(step['type'], step['type'] or 'Шаг'),
             'is_passed': step['step_id'] in passed,
             'has_note': step['step_id'] in noted,

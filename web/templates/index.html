@@ -1,29 +1,68 @@
 {% extends "base.html" %}
-{% block title %}Мои курсы{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Мои курсы</h1>
-  <p class="muted">Загружено курсов: {{ courses|length }}{% if catalog_summary.total %} из {{ catalog_summary.total }} доступных{% endif %}</p>
-  <input type="search" id="course-filter" class="filter" placeholder="Фильтр по названию…" aria-label="Фильтр по названию">
+  <div>
+    <h1>Моё обучение</h1>
+    <p class="muted">Курсов на сайте: {{ courses|length }}{% if catalog_summary.total %} · в каталоге Stepik: {{ catalog_summary.total }}{% endif %}</p>
+  </div>
+  <a class="btn" href="/teach">Создать курс</a>
 </div>
-{% if not courses %}
+<nav class="tabs" aria-label="Списки курсов">
+{% for name, title, count in tabs %}
+  <a href="/{% if name != 'all' %}?tab={{ name }}{% endif %}" {% if name == tab %}aria-current="page"{% endif %}>{{ title }} <span class="muted">{{ count }}</span></a>
+{% endfor %}
+</nav>
+{% if courses %}
+<div class="filter-panel row">
+  <input type="search" id="course-filter" class="filter" placeholder="Название курса" aria-label="Фильтр по названию">
+  <select id="course-sort" class="sort" aria-label="Сортировка">
+    <option value="title">По названию</option>
+    <option value="percent">Сначала почти пройденные</option>
+    <option value="deadline">Сначала близкий срок</option>
+    <option value="rating">Сначала высокая оценка</option>
+  </select>
+</div>
+{% elif tab != 'all' %}
+{% if not wished_rows %}<div class="empty">В этом списке пока нет курсов. Добавить курс в список можно на его странице{% if tab == 'wishlist' %} или в <a href="/catalog">каталоге</a>{% endif %}.</div>{% endif %}
+{% else %}
 <div class="empty">
-  <p>В архиве пока нет курсов.</p>
-  <p>Скачайте курс командой <code>python main.py backup --course-id ID</code>, список доступных — <code>python main.py catalog</code>.</p>
+  <p>Здесь пока нет курсов.</p>
+  <p>Скачайте курс на странице <a href="/tools">«Команды»</a> или создайте свой в разделе <a href="/teach">«Преподавание»</a>.</p>
 </div>
 {% endif %}
 <div class="cards">
 {% for c in courses %}
-  <article class="card" data-title="{{ c.title|lower }}">
-    <a class="card-cover" href="{{ c.url }}">
-      {% if c.cover_url %}<img src="{{ c.cover_url }}" alt="" loading="lazy">{% else %}<span class="cover-ph">{{ c.title[:1] }}</span>{% endif %}
-    </a>
-    <div class="card-body">
-      <h2><a href="{{ c.url }}">{{ c.title }}</a></h2>
-      <p class="muted small">{{ c.lessons }} уроков · {{ c.steps }} шагов{% if c.access %} · доступ: {{ c.access }}{% endif %}</p>
-      <div class="bar" role="progressbar" aria-valuenow="{{ c.percent }}" aria-valuemin="0" aria-valuemax="100"><span data-pct="{{ c.percent }}"></span></div>
-      <p class="small">{{ c.passed }} / {{ c.steps }} пройдено ({{ c.percent }}%)</p>
-      {% if c.continue_url %}<a class="btn" href="{{ c.continue_url }}">{% if c.has_last_viewed %}Продолжить{% else %}Начать{% endif %}</a>{% endif %}
+  <article class="card" data-title="{{ c.title|lower }}" data-percent="{{ c.percent }}" data-rating="{{ c.marks.rating }}" data-deadline="{{ c.marks.deadline or '9999' }}">
+    <div class="card-top">
+      <div>
+        <h2><a href="{{ c.url }}">{{ c.title }}</a></h2>
+        <p class="muted small">{{ c.lessons }} уроков · {{ c.steps }} шагов</p>
+        {% if c.is_own %}<span class="badge">мой курс</span>{% elif c.access %}<p class="muted small">доступ: {{ c.access }}</p>{% endif %}
+      </div>
+      <a class="card-cover" href="{{ c.url }}" tabindex="-1" aria-hidden="true">
+        {% if c.cover_url %}<img src="{{ c.cover_url }}" alt="" loading="lazy">{% else %}<span class="cover-ph">{{ c.title[:1] }}</span>{% endif %}
+      </a>
+    </div>
+    {% if c.marks.is_favorite or c.marks.rating or c.deadline_text %}<p class="small card-marks">
+      {% if c.marks.is_favorite %}<span title="В избранном">♥</span>{% endif %}
+      {% if c.marks.rating %}<span class="stars-text" title="Моя оценка: {{ c.marks.rating }} из 5">{{ '★' * c.marks.rating }}</span>{% endif %}
+      {% if c.deadline_text %}<span>{{ c.deadline_text }}</span>{% endif %}
+    </p>{% endif %}
+    <div class="card-bottom">
+      <div class="bar" role="progressbar" aria-label="Прогресс" aria-valuenow="{{ c.percent }}" aria-valuemin="0" aria-valuemax="100"><span data-pct="{{ c.percent }}"></span></div>
+      <p class="small muted">{{ c.passed }} / {{ c.steps }} пройдено ({{ c.percent }}%){% if c.max_points %} · баллы: {{ c.points }}/{{ c.max_points }}{% endif %}</p>
+      {% if c.continue_url %}<a class="btn btn-primary" href="{{ c.continue_url }}">{% if c.has_last_viewed %}Продолжить{% else %}Начать{% endif %}</a>
+      {% elif c.is_own %}<a class="btn" href="/teach/{{ c.course_id }}">Добавить уроки</a>{% endif %}
+    </div>
+  </article>
+{% endfor %}
+{% for row in wished_rows %}
+  <article class="card" data-title="{{ row.title|lower }}" data-percent="0" data-rating="0" data-deadline="9999">
+    <h2>{{ row.title }}</h2>
+    <p class="muted small">Курс ещё не скачан</p>
+    <div class="row card-bottom">
+      <a class="btn" href="/tools">Скачать</a>
+      {% if row.url %}<a class="small" href="{{ row.url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a>{% endif %}
     </div>
   </article>
 {% endfor %}

@@ -22,10 +22,18 @@ COURSE_DIR_PATTERN = re.compile(r'^(\d+)_')
 STEPS_DIR = 'steps'
 PROGRESS_SUFFIX = '.progress.json'
 LINKABLE_SCHEMES = ('http://', 'https://', '/')
+# ID своих курсов, уроков и шагов начинаются с этого числа: у Stepik таких больших ID нет,
+# поэтому отметки и заметки в learning.db не пересекаются. Число точно представимо в JavaScript
+OWN_ID_BASE = 9_000_000_000_000
+
+# Папки, в которых сайт ищет курсы: архив Stepik и свои курсы
+CourseRoots = tuple[Path, ...]
 
 # Кэш разобранных курсов: папка курса → (отметки времени файлов, курс)
 _CACHE: dict[Path, tuple[tuple[int, ...], 'CourseArchive']] = {}
 _CACHE_LOCK = threading.Lock()
+# Папка, в которой шаг нашли в прошлый раз: при каждом сохранении не нужно проверять все курсы
+_STEP_DIRS: dict[int, Path] = {}
 
 
 class StepEntry(TypedDict):
@@ -36,6 +44,7 @@ class StepEntry(TypedDict):
     type: str
     file: str
     lesson_id: int
+    points: int
 
 
 class LessonEntry(TypedDict):
@@ -66,36 +75,37 @@ class CourseArchive:
     stepik_passed: frozenset[int]
 
 
-def list_courses(courses_dir: Path) -> list[CourseArchive]:
-    """Все курсы архива, отсортированные по названию."""
+def is_own_id(item_id: int) -> bool:
+    """True для ID своего курса, урока или шага (не из Stepik)."""
+    return item_id >= OWN_ID_BASE
+
+
+def list_courses(roots: CourseRoots) -> list[CourseArchive]:
+    """Все курсы архива и свои курсы, отсортированные по названию."""
     courses = []
-    for course_dir in find_course_dirs(courses_dir):
+    for course_dir in find_course_dirs(roots):
         course = load_course(course_dir)
         if course is not None:
             courses.append(course)
     return sorted(courses, key=_course_sort_key)
 
 
-def find_course_dirs(courses_dir: Path) -> list[Path]:
+def find_course_dirs(roots: CourseRoots) -> list[Path]:
     """Папки вида <course_id>_<slug> с course.json и syllabus.json; папки *.bak пропускаются (раздел 1.3)."""
-    if not courses_dir.is_dir():
-        return []
-    course_dirs = []
-    for path in sorted(courses_dir.iterdir()):
-        is_course_name = COURSE_DIR_PATTERN.match(path.name) is not None and not path.name.endswith(BACKUP_SUFFIX)
-        has_files = (path / COURSE_FILE).is_file() and (path / SYLLABUS_FILE).is_file()
-        is_course_dir = path.is_dir() and is_course_name and has_files
-        if is_course_dir:
-            course_dirs.append(path)
-    return course_dirs
+    candidates: list[Path] = []
+    for root in roots:
+        if root.is_dir():
+            candidates.extend(sorted(root.iterdir()))
+    return [path for path in candidates if _is_course_dir(path)]
 
 
-def find_course(courses_dir: Path, course_id: int) -> CourseArchive | None:
+def find_course(roots: CourseRoots, course_id: int) -> CourseArchive | None:
     """Курс по ID или None, если его нет в архиве."""
-    for course_dir in find_course_dirs(courses_dir):
-        match = COURSE_DIR_PATTERN.match(course_dir.name)
-        if match is not None and int(match.group(1)) == course_id:
-            return load_course(course_dir)
+    for root in roots:
+        # сначала сравниваются имена папок, поэтому файлы других курсов не проверяются
+        for course_dir in sorted(root.glob(f'{course_id}_*')):
+            if _is_course_dir(course_dir):
+                return load_course(course_dir)
     return None
 
 
@@ -137,13 +147,18 @@ def list_course_steps(course: CourseArchive) -> list[StepEntry]:
     return steps
 
 
-def find_step(courses_dir: Path, step_id: int) -> tuple[CourseArchive, LessonEntry, StepEntry] | None:
+def find_step(roots: CourseRoots, step_id: int) -> tuple[CourseArchive, LessonEntry, StepEntry] | None:
     """Курс, урок и шаг по ID шага; None — если шага нет в архиве."""
-    for course in list_courses(courses_dir):
-        location = _find_step_in_course(course, step_id)
-        if location is not None:
-            return course, *location
-    return None
+    known_dir = _STEP_DIRS.get(step_id)
+    is_known = known_dir is not None and known_dir.parent in roots and _is_course_dir(known_dir)
+    known_course = load_course(known_dir) if known_dir is not None and is_known else None
+    courses = [known_course] if known_course is not None else []
+    location = _find_step_in_courses(courses, step_id)
+    if location is None:
+        location = _find_step_in_courses(list_courses(roots), step_id)
+    if location is not None:
+        _STEP_DIRS[step_id] = location[0].course_dir
+    return location
 
 
 def read_step_json(course: CourseArchive, lesson: LessonEntry, step: StepEntry) -> dict[str, Any] | None:
@@ -216,6 +231,23 @@ def get_cover_url(course: CourseArchive) -> str | None:
     return None
 
 
+def _is_course_dir(path: Path) -> bool:
+    """True для папки курса с нужными файлами; папки *.bak не подходят."""
+    is_course_name = COURSE_DIR_PATTERN.match(path.name) is not None and not path.name.endswith(BACKUP_SUFFIX)
+    return is_course_name and (path / COURSE_FILE).is_file() and (path / SYLLABUS_FILE).is_file()
+
+
+def _find_step_in_courses(
+    courses: list[CourseArchive], step_id: int
+) -> tuple[CourseArchive, LessonEntry, StepEntry] | None:
+    """Первый курс из списка, в котором есть шаг."""
+    for course in courses:
+        location = _find_step_in_course(course, step_id)
+        if location is not None:
+            return course, *location
+    return None
+
+
 def _find_step_in_course(course: CourseArchive, step_id: int) -> tuple[LessonEntry, StepEntry] | None:
     """Урок и шаг курса по ID шага; None — если шага в курсе нет."""
     for lesson in course.lessons:
@@ -278,6 +310,7 @@ def _build_step_entry(step: dict[str, Any], lesson_id: int) -> StepEntry:
         type=str(step.get('type') or ''),
         file=str(step.get('file') or ''),
         lesson_id=lesson_id,
+        points=int(step.get('points') or 0),
     )
 
 

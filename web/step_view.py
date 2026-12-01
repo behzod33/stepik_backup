@@ -14,10 +14,13 @@ from web.archive import (
     build_media_path,
     build_step_url,
     build_stepik_step_url,
+    is_own_id,
     list_course_steps,
     read_step_json,
     read_step_progress,
 )
+from web.attempts import build_task_state
+from web.own_tasks import build_task
 from web.render import find_notebook_links, render_step_html
 from web.schemas import (
     ChoiceOptionOut,
@@ -103,6 +106,8 @@ def build_step_view(
     progress = read_step_progress(course, lesson, step)
     local_passed = step_id in store.get_local_passed(connection, course.course_id)
     prev_url, next_url = find_neighbour_urls(course, step)
+    is_own = is_own_id(course.course_id)
+    task = build_task(step_type, step_json or {}, course) if is_own else None
     return StepOut(
         step_id=step_id,
         course_id=course.course_id,
@@ -112,13 +117,17 @@ def build_step_view(
         type_label=STEP_TYPE_LABELS.get(step_type, step_type or 'Шаг'),
         lesson_title=lesson['title'],
         url=build_step_url(course.course_id, step),
-        stepik_url=build_stepik_step_url(step),
+        stepik_url=None if is_own else build_stepik_step_url(step),
+        is_own=is_own,
         is_available=is_available,
         unavailable_reason=None if is_available else _find_unavailable_reason(course, step_id, step_json),
         html=render_step_html(block_data.get('text'), course),
         video=_build_video(course, step_id, block_data),
         code=_build_code_task(step_type, block_data),
-        choice=_build_choice(progress, course) if step_type == 'choice' else None,
+        choice=_build_choice(progress, course) if step_type == 'choice' and task is None else None,
+        task=task,
+        task_state=build_task_state(connection, course, step_type, step_json or {}) if is_own else None,
+        code_draft=store.get_step_text(connection, 'code_drafts', step_id)[0],
         submissions=_build_submissions(progress['submissions']),
         notebooks=[NotebookLinkOut(**link) for link in find_notebook_links(block_data.get('text'), course)],
         passed=local_passed or step_id in course.stepik_passed,
@@ -152,6 +161,8 @@ def _find_unavailable_reason(course: CourseArchive, step_id: int, step_json: dic
 
 def _build_video(course: CourseArchive, step_id: int, block: dict[str, Any]) -> VideoOut | None:
     """Видео шага: локальный файл, превью, субтитры; None — если в шаге нет видео."""
+    if is_own_id(course.course_id) and 'site_video' in block:
+        return VideoOut(src=block['site_video'] or None, poster=None, duration=None, tracks=[])
     video = block.get('video')
     if not isinstance(video, dict):
         return None
@@ -200,7 +211,18 @@ def _build_code_task(step_type: str, block: dict[str, Any]) -> CodeTaskOut | Non
             CodeTemplateOut(language=str(language), highlight=_find_highlight(str(language)), code=str(code or ''))
             for language, code in templates.items()
         ],
+        python_template=_find_python_template(step_type, templates),
     )
+
+
+def _find_python_template(step_type: str, templates: dict[str, Any]) -> str | None:
+    """Шаблон Python для запуска в браузере; None — если задание на другом языке."""
+    if step_type != 'code':
+        return None
+    for language, code in templates.items():
+        if str(language).lower().startswith('python3'):
+            return str(code or '')
+    return None
 
 
 def _build_choice(progress: dict[str, list[Any]], course: CourseArchive) -> ChoiceOut | None:

@@ -3,7 +3,7 @@
 import nh3
 from bs4 import BeautifulSoup, Tag
 
-from web.archive import CourseArchive, build_media_url, is_linkable_url, resolve_stepik_url
+from web.archive import CourseArchive, build_media_url, is_linkable_url, is_own_id, resolve_stepik_url
 
 ALLOWED_TAGS = frozenset(
     [
@@ -28,6 +28,7 @@ EMBED_TAGS = ['iframe', 'embed', 'object']
 LINK_ATTRIBUTES = (('img', 'src'), ('a', 'href'), ('source', 'src'))
 NOTEBOOK_SUFFIX = '.ipynb'
 NOTEBOOK_KIND = 'attachment'
+SITE_MEDIA_PREFIX = '/media/'
 
 
 def sanitize_html(html: str) -> str:
@@ -95,6 +96,10 @@ def _rewrite_media_links(soup: BeautifulSoup, course: CourseArchive) -> None:
         for node in soup.find_all(tag_name):
             value = _get_attribute(node, attribute)
             if not value or not is_linkable_url(value):
+                continue
+            # в своих уроках файлы уже записаны адресами сайта; у Stepik адрес /media/ ведёт на stepik.org
+            is_site_media = is_own_id(course.course_id) and value.startswith(SITE_MEDIA_PREFIX)
+            if is_site_media:
                 continue
             local_url = build_media_url(course, value)
             node[attribute] = local_url or resolve_stepik_url(value)

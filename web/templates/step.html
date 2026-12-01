@@ -1,23 +1,38 @@
 {% extends "base.html" %}
 {% block title %}{{ lesson.title }} — шаг {{ step.position }}{% endblock %}
-{% block main_class %}layout{% endblock %}
+{% block body_class %}lesson-page{% endblock %}
+{% block main_class %}lesson-layout{% endblock %}
+{% from "_icons.html" import step_icon %}
+{% block topbar %}
+<button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="Содержание курса">☰</button>
+<nav class="pins" aria-label="Шаги урока">
+{% for item in sidebar %}
+  <a class="pin{% if item.is_passed %} done{% endif %}{% if item.position == step.position %} current{% endif %}" href="/course/{{ course.course_id }}/lesson/{{ lesson.lesson_id }}/step/{{ item.position }}"
+     title="Шаг {{ item.position }} · {{ item.type_label }}{% if item.has_note %} · есть заметка{% endif %}" aria-label="Шаг {{ item.position }}: {{ item.type_label }}{% if item.is_passed %}, пройден{% endif %}" {% if item.position == step.position %}aria-current="step"{% endif %}>
+    {{ step_icon(item.type) }}{% if item.has_note %}<span class="pin-note"></span>{% endif %}
+  </a>
+{% endfor %}
+</nav>
+{% endblock %}
 {% block content %}
-<aside class="sidebar" aria-label="Шаги урока">
-  <a class="back" href="/course/{{ course.course_id }}">← {{ course.title }}</a>
-  <div class="muted small">Урок {{ lesson_index }} из {{ lesson_count }}{% if lesson.section_title %} · {{ lesson.section_title }}{% endif %}</div>
-  <h2 class="lesson-title">{{ lesson.title }}</h2>
-  <ol class="step-list">
-  {% for item in sidebar %}
-    <li class="{% if item.position == step.position %}current{% endif %} {% if item.is_passed %}done{% endif %}">
-      <a href="/course/{{ course.course_id }}/lesson/{{ lesson.lesson_id }}/step/{{ item.position }}" title="{{ item.type_label }}">
-        <span class="step-num">{{ item.position }}</span>
-        <span class="step-type">{{ item.type_label }}</span>
-        {% if item.is_passed %}<span class="tick" aria-label="пройдено">✓</span>{% endif %}
-        {% if item.has_note %}<span class="note-dot" title="есть заметка">✎</span>{% endif %}
-      </a>
-    </li>
+<aside class="sidebar" id="sidebar" aria-label="Содержание курса">
+  <a class="sidebar-course" href="/course/{{ course.course_id }}">{{ course.title }}</a>
+  <p class="sidebar-progress">Пройдено шагов: {{ summary.passed }}/{{ summary.steps }}</p>
+  <div class="bar"><span data-pct="{{ summary.percent }}"></span></div>
+  {% for section in detail.sections %}
+  {% set section_number = loop.index %}
+  <div class="sidebar-module">
+    <h2>{{ section_number }}&nbsp; {{ section.title }}</h2>
+    {% for item in section.lessons %}
+    {% set number = section_number ~ '.' ~ loop.index %}
+    {% if item.total %}
+    <a class="sidebar-lesson{% if item.lesson_id == lesson.lesson_id %} current{% endif %}{% if item.passed == item.total %} done{% endif %}" href="{{ item.url }}" title="{{ item.title }}" {% if item.lesson_id == lesson.lesson_id %}aria-current="page"{% endif %}><span>{{ number }}&nbsp; {{ item.title }}</span></a>
+    {% else %}
+    <span class="sidebar-lesson closed" title="{{ item.title }} — нет шагов"><span>{{ number }}&nbsp; {{ item.title }}</span><svg class="icon" viewBox="0 0 16 16" aria-label="нет шагов"><path d="M4 7h8v7H4zM5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></span>
+    {% endif %}
+    {% endfor %}
+  </div>
   {% endfor %}
-  </ol>
 </aside>
 
 <article class="step" id="step"
@@ -25,11 +40,13 @@
   data-prev="{{ step.prev_url or '' }}" data-next="{{ step.next_url or '' }}">
   <header class="step-head">
     <div>
-      <div class="muted small">Шаг {{ step.position }} из {{ sidebar|length }} · {{ step.type_label }}</div>
       <h1>{{ lesson.title }}</h1>
+      <div class="muted small">Шаг {{ step.position }} из {{ sidebar|length }} · {{ step.type_label }}</div>
     </div>
-    <a class="small" href="{{ step.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a>
+    {% if step.is_own %}<a class="small" href="/teach/{{ step.course_id }}/lesson/{{ step.lesson_id }}?step={{ step.step_id }}">Редактировать</a>
+    {% else %}<a class="small" href="{{ step.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a>{% endif %}
   </header>
+  <div class="step-body">
 
   {% if not step.is_available %}
     <div class="notice"><strong>Содержимое недоступно.</strong> {{ step.unavailable_reason }}</div>
@@ -51,12 +68,12 @@
       </div>
     {% else %}
       {% if step.video.poster %}<img src="{{ step.video.poster }}" alt="Превью видео">{% endif %}
-      <p class="notice">Видео не загружено. Загрузить: <code>python main.py backup --course-id {{ step.course_id }}</code></p>
+      <p class="notice">{% if step.is_own %}Видео не добавлено.{% else %}Видео не загружено. Загрузить: <code>python main.py backup --course-id {{ step.course_id }}</code>{% endif %}</p>
     {% endif %}
   </section>
   {% endif %}
 
-  <div class="content">{{ step.html|safe }}</div>
+  <div class="content{% if step.is_own %} dollar-math{% endif %}">{{ step.html|safe }}</div>
 
   {% if step.notebooks %}
   <section class="task"><h3>Ноутбуки Jupyter</h3>
@@ -71,11 +88,28 @@
       <p class="small muted">Ограничения:{% if step.code.time_limit %} время {{ step.code.time_limit|round(1) }} с{% endif %}{% if step.code.memory_limit %}{% if step.code.time_limit %},{% endif %} память {{ step.code.memory_limit|int }} МБ{% endif %}</p>
     {% endif %}
     {% for sample in step.code.samples %}
-      <div class="samples">
+      <div class="samples" data-sample>
         <div><h4>Пример {{ loop.index }} — ввод</h4><pre><code class="nohighlight">{{ sample.input }}</code></pre></div>
         <div><h4>Вывод</h4><pre><code class="nohighlight">{{ sample.output }}</code></pre></div>
       </div>
     {% endfor %}
+    {% if step.code.python_template is not none and is_python_enabled %}
+    <div class="python-runner" id="python-runner" data-template="{{ step.code.python_template }}">
+      <label for="python-code"><strong>Моё решение на Python</strong></label>
+      <textarea id="python-code" rows="14" maxlength="100000" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-describedby="python-help">{{ step.code_draft or step.code.python_template }}</textarea>
+      <p class="small muted" id="python-help">Tab добавляет отступ. Чтобы перейти к кнопкам с клавиатуры, нажмите Esc, затем Tab. Есть только стандартная библиотека Python, без numpy и pandas.</p>
+      <div class="row">
+        {% if step.code.samples %}<button type="button" class="btn btn-primary" id="python-check">Проверить на примерах</button>{% endif %}
+        <button type="button" class="btn" id="python-run">Запустить</button>
+        <button type="button" class="btn" id="python-stop" hidden>Остановить</button>
+        <button type="button" class="btn" id="python-reset">Вернуть шаблон</button>
+      </div>
+      <label for="python-input" class="note-label">Ввод для кнопки «Запустить»</label>
+      <textarea id="python-input" rows="3" spellcheck="false">{{ step.code.samples[0].input if step.code.samples else '' }}</textarea>
+      <p id="python-status" role="status"></p>
+      <div id="python-output"></div>
+    </div>
+    {% endif %}
     {% for template in step.code.templates %}
       <h4>Шаблон кода · {{ template.language }}</h4>
       <pre><code class="{% if template.highlight %}language-{{ template.highlight }}{% endif %}">{{ template.code }}</code></pre>
@@ -83,7 +117,43 @@
   </section>
   {% endif %}
 
-  {% if step.choice %}
+  {% if step.task %}
+  {% set task = step.task %}
+  {% set state = step.task_state %}
+  <form class="task own-task" id="own-task" data-kind="{{ task.kind }}">
+    <p class="small muted task-meta"><span id="task-points">Баллы: {{ state.points }} из {{ state.max_points }}</span><span id="task-left">{% if state.attempts_left is not none %}Осталось попыток: {{ state.attempts_left }}{% endif %}</span></p>
+    {% if task.kind == 'choice' %}
+    <h3>{% if task.is_multiple %}Выберите все подходящие варианты{% else %}Выберите один вариант{% endif %}</h3>
+    {% for option in task.options %}
+    <label class="quiz-option"><input type="{% if task.is_multiple %}checkbox{% else %}radio{% endif %}" name="choice"><div class="content">{{ option|safe }}</div></label>
+    {% endfor %}
+    {% elif task.kind in ('number', 'string') %}
+    <label>{% if task.kind == 'number' %}Введите число{% else %}Введите ответ{% endif %}
+      <input type="text" name="text" required maxlength="1000" autocomplete="off" {% if task.kind == 'number' %}inputmode="decimal"{% endif %}></label>
+    {% else %}
+    <h3>{% if task.kind == 'matching' %}Сопоставьте значения{% else %}Расположите в правильном порядке{% endif %}</h3>
+    <p class="small muted">Передвигайте элементы кнопками ↑ и ↓</p>
+    <ol class="order-list">
+    {% for option in task.options %}
+      <li>
+        {% if task.prompts %}<div class="content order-prompt">{{ task.prompts[loop.index0]|safe }}</div>{% endif %}
+        <div class="order-slot"><div class="content order-value" data-index="{{ loop.index0 }}">{{ option|safe }}</div></div>
+        <span class="item-actions"><button type="button" class="icon-btn" data-offset="-1" aria-label="Выше" {% if loop.first %}disabled{% endif %}>↑</button><button type="button" class="icon-btn" data-offset="1" aria-label="Ниже" {% if loop.last %}disabled{% endif %}>↓</button></span>
+      </li>
+    {% endfor %}
+    </ol>
+    {% endif %}
+    <button type="submit" class="btn btn-primary" {% if state.attempts_left == 0 %}disabled{% endif %}>Отправить</button>
+    <p id="task-result" role="status">{% if state.attempts_left == 0 %}Попытки закончились{% endif %}</p>
+    <div class="notice" id="task-hint" {% if not state.hint %}hidden{% endif %}><strong>Подсказка</strong><div class="content">{{ (state.hint or '')|safe }}</div></div>
+    <div class="notice notice-ok" id="task-explanation" {% if not state.explanation %}hidden{% endif %}><strong>Пояснение</strong><div class="content">{{ (state.explanation or '')|safe }}</div></div>
+    <details id="task-history" {% if not state.attempts %}hidden{% endif %}><summary>Мои ответы</summary>
+      <ol class="attempts">
+      {% for attempt in state.attempts %}<li><span class="muted">{{ attempt.time }}</span> <span class="{{ 'status-correct' if attempt.is_correct else 'status-wrong' }}">{{ 'верно' if attempt.is_correct else 'неверно' }}</span> <span>{{ attempt.answer }}</span></li>{% endfor %}
+      </ol>
+    </details>
+  </form>
+  {% elif step.choice %}
   <section class="task">
     <h3>Варианты ответа{% if step.choice.is_multiple %} (несколько){% endif %}{% if step.choice.status %} · мой ответ: <span class="status-{{ step.choice.status }}">{{ step.choice.status }}</span>{% endif %}</h3>
     <ul class="options">
@@ -106,18 +176,20 @@
 
   <section class="mine">
     <label class="done-toggle"><input type="checkbox" id="passed" {% if step.local_passed %}checked{% endif %}> Пройдено</label>
-    {% if step.stepik_passed %}<span class="badge">✓ пройден на Stepik</span>{% elif step.local_passed %}<span class="small muted">Отправить на Stepik: <code>python main.py push-progress</code>{% if step.type not in ('text', 'video') %} — задание решите на Stepik{% endif %}</span>{% endif %}
+    {% if step.stepik_passed %}<span class="badge">✓ пройден на Stepik</span>{% elif step.local_passed and not step.is_own %}<span class="small muted">Отправить на Stepik: <code>python main.py push-progress</code>{% if step.type not in ('text', 'video') %} — задание решите на Stepik{% endif %}</span>{% endif %}
     <label for="answer" class="note-label">Мой ответ</label>
-    <textarea id="answer" rows="4" maxlength="100000" data-api="/api/answers/{{ step.step_id }}" placeholder="Сохраняется в learning.db; ответ не проверяется">{{ step.answer }}</textarea>
+    <textarea id="answer" rows="4" maxlength="100000" data-api="/api/answers/{{ step.step_id }}" placeholder="Сохраняется автоматически, не проверяется">{{ step.answer }}</textarea>
     <label for="note" class="note-label">Заметка</label>
     <textarea id="note" rows="3" maxlength="100000" data-api="/api/notes/{{ step.step_id }}" placeholder="Сохраняется автоматически">{{ step.note }}</textarea>
     <span class="small muted" id="save-status" role="status"></span>
   </section>
 
-  <nav class="pager">
+  <nav class="pager" aria-label="Переход между шагами">
     {% if step.prev_url %}<a class="btn" href="{{ step.prev_url }}">← Назад</a>{% else %}<span></span>{% endif %}
     <span class="muted small hint">← → для навигации</span>
-    {% if step.next_url %}<a class="btn btn-primary" href="{{ step.next_url }}">Далее →</a>{% else %}<a class="btn" href="/course/{{ course.course_id }}">К оглавлению</a>{% endif %}
+    {% if step.next_url %}<a class="btn btn-primary" href="{{ step.next_url }}">Следующий шаг →</a>{% else %}<a class="btn" href="/course/{{ course.course_id }}">К оглавлению</a>{% endif %}
   </nav>
+  </div>
 </article>
 {% endblock %}
+{% block scripts %}{% if step.code and step.code.python_template is not none and is_python_enabled %}<script src="/static/js/python.js"></script>{% endif %}{% endblock %}

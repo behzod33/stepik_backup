@@ -2,19 +2,23 @@
 
 import html
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from config import STEPIK_API_BASE
 from utils import read_json
-from web import store
+from web import learning_store, store
+from web.activity import describe_deadline
 from web.archive import (
     CourseArchive,
+    CourseRoots,
     LessonEntry,
     StepEntry,
     build_step_url,
     find_lesson,
     get_cover_url,
+    is_own_id,
     list_course_steps,
     list_courses,
 )
@@ -70,13 +74,13 @@ def build_course_progress(connection: sqlite3.Connection, course: CourseArchive)
 
 
 def list_course_summaries(
-    connection: sqlite3.Connection, courses_dir: Path, catalog_dir: Path
+    connection: sqlite3.Connection, roots: CourseRoots, catalog_dir: Path
 ) -> list[CourseSummaryOut]:
     """Карточки всех загруженных курсов."""
     access_by_course = read_access_statuses(catalog_dir)
     return [
         build_course_summary(connection, course, access_by_course.get(course.course_id))
-        for course in list_courses(courses_dir)
+        for course in list_courses(roots)
     ]
 
 
@@ -85,6 +89,9 @@ def build_course_summary(connection: sqlite3.Connection, course: CourseArchive, 
     passed = find_passed_steps(connection, course)
     steps = list_course_steps(course)
     passed_count = sum(1 for step in steps if step['step_id'] in passed)
+    solved = learning_store.get_solved_steps(connection, course.course_id)
+    is_finished = bool(steps) and passed_count == len(steps)
+    marks = learning_store.get_marks(connection, course.course_id)
     return CourseSummaryOut(
         course_id=course.course_id,
         title=course.title,
@@ -97,7 +104,36 @@ def build_course_summary(connection: sqlite3.Connection, course: CourseArchive, 
         access=access,
         continue_url=find_continue_url(connection, course),
         has_last_viewed=store.get_last_viewed(connection, course.course_id) is not None,
+        is_own=is_own_id(course.course_id),
+        points=sum(step['points'] for step in steps if step['step_id'] in solved),
+        max_points=sum(step['points'] for step in steps),
+        # урок без шагов может быть закрытым на Stepik, тогда пройден не весь курс
+        can_get_certificate=is_finished and all(lesson['steps'] for lesson in course.lessons),
+        marks=marks,
+        deadline_text=describe_deadline(marks.deadline, is_finished, date.today()),
     )
+
+
+def build_shelves(summaries: list[CourseSummaryOut]) -> dict[str, list[CourseSummaryOut]]:
+    """Курсы для вкладок главной; курсы из архива видны только во вкладке «Архив»."""
+    visible = [summary for summary in summaries if not summary.marks.is_archived]
+    return {
+        'all': visible,
+        'progress': [item for item in visible if _is_started(item) and not _is_finished(item)],
+        'finished': [item for item in visible if _is_finished(item)],
+        'favorite': [item for item in visible if item.marks.is_favorite],
+        'wishlist': [item for item in visible if item.marks.is_wishlist],
+        'archive': [item for item in summaries if item.marks.is_archived],
+    }
+
+
+def find_wished_catalog_rows(
+    connection: sqlite3.Connection, summaries: list[CourseSummaryOut], catalog: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Нескачанные курсы каталога из списка «Хочу пройти»."""
+    local_ids = {summary.course_id for summary in summaries}
+    wished_ids = learning_store.list_wishlist_ids(connection) - local_ids
+    return [row for row in catalog.get('courses') or [] if row.get('id') in wished_ids]
 
 
 def build_course_detail(connection: sqlite3.Connection, course: CourseArchive) -> CourseDetailOut:
@@ -119,7 +155,8 @@ def build_course_detail(connection: sqlite3.Connection, course: CourseArchive) -
     return CourseDetailOut(
         course_id=course.course_id,
         title=course.title,
-        stepik_url=str(course.course.get('canonical_url') or f'{STEPIK_API_BASE}/course/{course.course_id}'),
+        summary=html.unescape(str(course.course.get('summary') or '')),
+        stepik_url=_build_stepik_course_url(course),
         sections=sections,
     )
 
@@ -145,12 +182,12 @@ def find_lesson_start_url(connection: sqlite3.Connection, course: CourseArchive,
 
 def build_search_hits(
     connection: sqlite3.Connection,
-    courses_dir: Path,
+    roots: CourseRoots,
     query: str,
     limit: int,
 ) -> list[SearchHitOut]:
     """Результаты поиска с фрагментом текста: текст экранирован, совпадения — в <mark>."""
-    course_titles = {course.course_id: course.title for course in list_courses(courses_dir)}
+    course_titles = {course.course_id: course.title for course in list_courses(roots)}
     hits = []
     for row in search_steps(connection, query, limit):
         snippet = html.escape(row['snippet']).replace(MARK_START, '<mark>').replace(MARK_END, '</mark>')
@@ -185,6 +222,21 @@ def read_access_statuses(catalog_dir: Path) -> dict[int, str]:
         if access:
             statuses[int(entry['id'])] = ACCESS_LABELS.get(str(access), str(access))
     return statuses
+
+
+def _is_started(summary: CourseSummaryOut) -> bool:
+    return summary.passed > 0 or summary.has_last_viewed
+
+
+def _is_finished(summary: CourseSummaryOut) -> bool:
+    return summary.steps > 0 and summary.passed == summary.steps
+
+
+def _build_stepik_course_url(course: CourseArchive) -> str | None:
+    """Адрес курса на Stepik; у своего курса его нет."""
+    if is_own_id(course.course_id):
+        return None
+    return str(course.course.get('canonical_url') or f'{STEPIK_API_BASE}/course/{course.course_id}')
 
 
 def _build_lesson_out(course: CourseArchive, lesson: LessonEntry, passed: set[int]) -> LessonOut:

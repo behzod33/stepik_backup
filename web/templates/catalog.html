@@ -1,36 +1,113 @@
 {% extends "base.html" %}
 {% block title %}Каталог{% endblock %}
+{% block main_class %}container container-wide{% endblock %}
 {% block content %}
-<h1>Все доступные курсы</h1>
-{% if not courses %}
-  <p class="muted">Каталог ещё не создан. Выполните <code>python main.py catalog</code>.</p>
+<div class="page-head">
+  <div><h1>Каталог</h1><p class="muted">{% if generated_at %}Обновлён {{ generated_at }}{% else %}Курсы вашего аккаунта{% endif %}</p></div>
+  {% if can_run and cards %}<a class="btn" href="/tools?command=catalog">Обновить каталог</a>{% endif %}
+</div>
+{% if not cards %}
+<div class="empty">
+  <h2>Каталог пока пуст</h2>
+  <p>Загрузите список своих курсов. Сами курсы при этом не скачиваются.</p>
+  {% if can_run %}<a class="btn btn-primary" href="/tools?command=catalog">Загрузить список</a>{% else %}<p>Откройте сайт на компьютере, где он запущен, и выберите «Команды» → «Обновить каталог».</p>{% endif %}
+</div>
 {% else %}
-  <p class="muted">{% if summary.generated_at %}Обновлено {{ summary.generated_at[:16]|replace('T', ' ') }} · {% endif %}всего {{ summary.total or courses|length }} · загружено {{ summary.downloaded if summary.downloaded is not none else local_ids|length }}</p>
-  <input type="search" id="table-filter" class="filter" placeholder="Фильтр…" aria-label="Фильтр">
-  <div class="table-wrap">
-  <table class="sortable" id="catalog">
-    <thead><tr>
-      <th data-type="n">ID</th><th>Курс</th><th>Авторы</th><th data-type="n">Уроков</th><th data-type="n">Шагов</th>
-      <th data-type="n">Прогресс, %</th><th>Доступ</th><th>Копия</th><th data-type="n">МБ</th>
-    </tr></thead>
-    <tbody>
-    {% for r in courses %}
-      {% set progress = r.progress or {} %}
-      <tr>
-        <td class="n">{{ r.id }}</td>
-        <td>{% if r.id in local_ids %}<a href="/course/{{ r.id }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}
-            {% if r.url %}· <a class="small" href="{{ r.url }}" rel="noopener noreferrer">Stepik ↗</a>{% endif %}</td>
-        <td class="small">{{ (r.authors or [])|join(', ') }}</td>
-        <td class="n">{{ r.n_lessons or 0 }}</td>
-        <td class="n">{{ r.n_steps or '' }}</td>
-        <td class="n" data-v="{{ progress.percent or 0 }}">{% if progress.n_steps %}{{ progress.n_steps_passed or 0 }}/{{ progress.n_steps }} ({{ progress.percent or 0 }}%){% else %}—{% endif %}</td>
-        <td title="{{ r.access_reason or '' }}">{{ access_labels.get(r.access, r.access) if r.access else '—' }}</td>
-        <td>{{ backup_labels.get(r.backup_status, r.backup_status) if r.backup_status else ('загружен' if r.id in local_ids else 'не загружен') }}</td>
-        <td class="n" data-v="{{ r.size_bytes or 0 }}">{% if r.size_bytes %}{{ '%.1f'|format(r.size_bytes / 1048576) }}{% endif %}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
+<div class="stats catalog-stats">
+  <button type="button" class="stat" data-preset="all"><strong>{{ stats.total }}</strong><span>всего курсов</span></button>
+  <button type="button" class="stat" data-preset="in_progress"><strong>{{ stats.in_progress }}</strong><span>прохожу</span></button>
+  <button type="button" class="stat" data-preset="downloaded"><strong>{{ stats.downloaded }}</strong><span>скачано · {{ stats.size }}</span></button>
+  <button type="button" class="stat" data-preset="update"><strong>{{ stats.needs_update }}</strong><span>нужно обновить</span></button>
+</div>
+<form class="catalog-filters" id="catalog-filters" role="search">
+  <input type="search" name="q" placeholder="Название, автор или ID" aria-label="Поиск в каталоге" autocomplete="off">
+  <select name="group" aria-label="Прогресс">
+    <option value="">Любой прогресс</option>
+    {% for key, title in groups.items() %}<option value="{{ key }}">{{ title }}</option>{% endfor %}
+  </select>
+  <select name="copy" aria-label="Копия">
+    <option value="">Любая копия</option>
+    <option value="downloaded">Скачанные</option>
+    <option value="update">Нужно обновить</option>
+    <option value="none">Не скачанные</option>
+  </select>
+  <select name="access" aria-label="Доступ">
+    <option value="">Любой доступ</option>
+    <option value="available">Доступны полностью</option>
+    <option value="partial">Доступны частично</option>
+    <option value="unavailable">Недоступны</option>
+  </select>
+  <select name="sort" aria-label="Сортировка">
+    <option value="">Как в каталоге</option>
+    <option value="title">По названию</option>
+    <option value="percent">По прогрессу</option>
+    <option value="updated">Недавно изменённые</option>
+    <option value="steps">Сначала короткие</option>
+    <option value="size">Сначала большие копии</option>
+  </select>
+  <label class="check"><input type="checkbox" name="favorite" value="1"> ★ Избранное на Stepik</label>
+  <label class="check"><input type="checkbox" name="wish" value="1"> ♡ Хочу пройти</label>
+  <button type="button" class="link-btn" id="reset-filters" hidden>Сбросить фильтры</button>
+</form>
+<div class="catalog-bar">
+  <p id="catalog-count" role="status"></p>
+  <div class="segmented" role="group" aria-label="Вид каталога">
+    <button type="button" data-view="cards" aria-pressed="true">Карточки</button>
+    <button type="button" data-view="list" aria-pressed="false">Список</button>
   </div>
+</div>
+<div class="catalog" id="catalog" data-view="cards">
+{% for card in cards %}
+  <article class="catalog-card" data-id="{{ card.course_id }}" data-order="{{ loop.index }}" data-search="{{ card.search_text }}" data-title="{{ card.title|lower }}"
+    data-group="{{ card.group }}" data-access="{{ card.access }}" data-downloaded="{{ 1 if card.local else 0 }}" data-update="{{ 1 if card.needs_update else 0 }}"
+    data-favorite="{{ 1 if card.is_stepik_favorite else 0 }}" data-wish="{{ 1 if card.is_wished else 0 }}"
+    data-percent="{{ card.percent }}" data-steps="{{ card.steps }}" data-size="{{ card.size }}" data-updated="{{ card.updated_sort }}">
+    <div class="catalog-cover tone-{{ card.tone }}" aria-hidden="true">{% if card.local and card.local.cover_url %}<img src="{{ card.local.cover_url }}" alt="" loading="lazy">{% else %}{{ card.letter }}{% endif %}</div>
+    <div class="catalog-info">
+      <h2>{% if card.local %}<a href="{{ card.local.url }}">{{ card.title }}</a>{% else %}{{ card.title }}{% endif %}</h2>
+      {% if card.authors %}<p class="small muted catalog-authors">{{ card.authors }}</p>{% endif %}
+      <p class="badges">
+        <span class="badge badge-{{ card.status }}">{{ card.status_title }}</span>
+        {% if card.access and card.access != 'available' %}<span class="badge badge-warning" title="{{ card.access_reason }}">{{ card.access_title }}</span>{% endif %}
+        {% if card.is_stepik_favorite %}<span class="badge" title="В избранном на Stepik">★</span>{% endif %}
+      </p>
+    </div>
+    <div class="catalog-progress">
+      <div class="bar" role="progressbar" aria-label="Прогресс на Stepik" aria-valuenow="{{ card.percent }}" aria-valuemin="0" aria-valuemax="100"><span data-pct="{{ card.percent }}"></span></div>
+      <p class="small muted">{{ card.percent }}% · {{ card.group_title }}</p>
+      <p class="small muted">{{ card.lessons }} уроков · {{ card.steps }} шагов{% if card.size_text %} · {{ card.size_text }}{% endif %}</p>
+    </div>
+    <details class="catalog-details"><summary>Подробнее</summary>
+      {% if card.summary %}<p>{{ card.summary }}</p>{% endif %}
+      <dl>
+        <dt>ID</dt><dd>{{ card.course_id }}</dd>
+        <dt>Пройдено на Stepik</dt><dd>{{ card.passed }} из {{ card.steps }}</dd>
+        {% if card.access_reason %}<dt>Доступ</dt><dd>{{ card.access_reason }}</dd>{% endif %}
+        {% if card.updated_at %}<dt>Курс изменён</dt><dd>{{ card.updated_at }}</dd>{% endif %}
+        {% if card.synced_at %}<dt>Копия обновлена</dt><dd>{{ card.synced_at }}</dd>{% endif %}
+      </dl>
+    </details>
+    <div class="catalog-actions">
+      {% if can_run %}<label class="check catalog-select"><input type="checkbox" class="select-course" value="{{ card.course_id }}" aria-label="Выбрать курс «{{ card.title }}»"></label>{% endif %}
+      {% if card.local %}<a class="btn btn-primary" href="{{ card.local.continue_url or card.local.url }}">{{ 'Продолжить' if card.local.has_last_viewed else 'Открыть' }}</a>{% endif %}
+      {% if can_run and not card.local and card.access != 'unavailable' %}<a class="btn" href="/tools?command=backup&amp;ids={{ card.course_id }}">Скачать</a>
+      {% elif can_run and card.needs_update %}<a class="btn" href="/tools?command=sync&amp;ids={{ card.course_id }}">Обновить</a>{% endif %}
+      {% if card.stepik_url %}<a class="small catalog-link" href="{{ card.stepik_url }}" rel="noopener noreferrer">Stepik ↗</a>{% endif %}
+      <button type="button" class="icon-btn mark-btn" data-course="{{ card.course_id }}" data-mark="is_wishlist" aria-pressed="{{ 'true' if card.is_wished else 'false' }}" aria-label="Хочу пройти: {{ card.title }}" title="Хочу пройти">♡</button>
+    </div>
+  </article>
+{% endfor %}
+</div>
+<div class="empty" id="catalog-empty" hidden><p>Ничего не найдено.</p><button type="button" class="btn" id="reset-empty">Сбросить фильтры</button></div>
+<p class="status-line" id="marks-status" role="status"></p>
+{% if can_run %}
+<div class="selection-bar" id="selection-bar" role="region" aria-label="Выбранные курсы" hidden>
+  <strong id="selection-count" role="status"></strong>
+  <button type="button" class="link-btn" id="select-visible">Выбрать все найденные</button>
+  <button type="button" class="link-btn" id="clear-selection">Снять выбор</button>
+  <a class="btn btn-primary" id="download-selected" href="/tools?command=backup">Перейти к скачиванию</a>
+</div>
+{% endif %}
 {% endif %}
 {% endblock %}
+{% block scripts %}<script src="/static/js/course.js"></script><script src="/static/js/catalog.js"></script>{% endblock %}

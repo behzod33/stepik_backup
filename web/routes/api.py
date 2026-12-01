@@ -6,8 +6,10 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 from web import store
-from web.archive import list_course_steps
+from web.archive import is_own_id, list_course_steps, read_step_json
+from web.attempts import NoAttemptsLeftError, build_task_state, submit_answer
 from web.deps import NOT_FOUND, ConnectionDep, PathsDep, SitePaths, require_course, require_step
+from web.own_tasks import has_task
 from web.schemas import (
     CourseDetailOut,
     CourseProgressOut,
@@ -18,11 +20,14 @@ from web.schemas import (
     SearchHitOut,
     StepOut,
     StepProgressOut,
+    TaskAnswerIn,
+    TaskCheckOut,
     TextIn,
     TextOut,
     VideoPositionIn,
     VideoPositionOut,
 )
+from web.search import refresh_search_index
 from web.step_view import build_step_view
 from web.views import (
     build_course_detail,
@@ -36,12 +41,14 @@ router = APIRouter(prefix='/api')
 DEFAULT_SEARCH_LIMIT = 20
 MAX_SEARCH_LIMIT = 100
 MAX_QUERY_LENGTH = 200
+UNPROCESSABLE = 422
+CONFLICT = 409
 
 
 @router.get('/courses')
 def get_courses(paths: PathsDep, connection: ConnectionDep) -> list[CourseSummaryOut]:
     """Список загруженных курсов с прогрессом."""
-    return list_course_summaries(connection, paths.courses_dir, paths.catalog_dir)
+    return list_course_summaries(connection, paths.course_roots, paths.catalog_dir)
 
 
 @router.get('/courses/{course_id}')
@@ -65,7 +72,8 @@ def search(
     limit: Annotated[int, Query(ge=1, le=MAX_SEARCH_LIMIT)] = DEFAULT_SEARCH_LIMIT,
 ) -> list[SearchHitOut]:
     """Полнотекстовый поиск по шагам всех курсов."""
-    return build_search_hits(connection, paths.courses_dir, query, limit)
+    refresh_search_index(connection, paths.db_path, paths.course_roots)
+    return build_search_hits(connection, paths.course_roots, query, limit)
 
 
 @router.get('/progress/{course_id}')
@@ -86,6 +94,27 @@ def put_progress(step_id: int, data: PassedIn, paths: PathsDep, connection: Conn
         local_passed=data.passed,
         stepik_passed=is_stepik_passed,
     )
+
+
+@router.post('/tasks/{step_id}/check')
+def check_task(step_id: int, data: TaskAnswerIn, paths: PathsDep, connection: ConnectionDep) -> TaskCheckOut:
+    """Проверяет задание своего урока; верный ответ отмечает шаг пройденным. Задания Stepik не проверяются."""
+    course, lesson, step = require_step(paths, step_id)
+    if not is_own_id(course.course_id):
+        raise HTTPException(UNPROCESSABLE, 'Задания Stepik проверяются только на Stepik')
+    step_json = read_step_json(course, lesson, step) or {}
+    if not has_task(step['type'], step_json.get('source') or {}):
+        raise HTTPException(UNPROCESSABLE, 'У этого шага нет задания для проверки')
+    try:
+        is_correct = submit_answer(connection, course, step['type'], step_json, data)
+    except ValueError as error:
+        raise HTTPException(UNPROCESSABLE, str(error)) from error
+    except NoAttemptsLeftError as error:
+        raise HTTPException(CONFLICT, str(error)) from error
+    state = build_task_state(connection, course, step['type'], step_json)
+    if state is None:
+        raise HTTPException(NOT_FOUND, f'Задание шага {step_id} не найдено')
+    return TaskCheckOut(correct=is_correct, state=state)
 
 
 @router.get('/notes/{step_id}')

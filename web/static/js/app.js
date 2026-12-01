@@ -17,7 +17,10 @@
     if (theme) return theme === "dark";
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
   }
-  function applyCodeTheme() {
+  // Подсветка кода и значок вкладки меняются вместе с темой; логотип в шапке меняет CSS
+  function applyThemeAssets() {
+    const favicon = document.getElementById("favicon");
+    if (favicon) favicon.href = "/static/img/stepik-icon-" + (isDark() ? "dark" : "light") + ".svg";
     const light = document.getElementById("hl-light");
     const dark = document.getElementById("hl-dark");
     if (light && dark) { light.disabled = isDark(); dark.disabled = !isDark(); }
@@ -28,7 +31,7 @@
     try { localStorage.setItem("theme", theme); } catch (e) { /* хранилище недоступно — тема не запоминается */ }
     const toggle = document.getElementById("theme-toggle");
     if (toggle) toggle.title = THEME_TITLES[theme];
-    applyCodeTheme();
+    applyThemeAssets();
   }
   const toggle = document.getElementById("theme-toggle");
   if (toggle) {
@@ -38,8 +41,8 @@
       applyTheme(next);
     });
   }
-  applyCodeTheme();
-  if (window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyCodeTheme);
+  applyThemeAssets();
+  if (window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyThemeAssets);
 
   // ---- полосы прогресса (ширина задаётся скриптом) -----------------------------
   document.querySelectorAll(".bar span[data-pct]").forEach(function (el) {
@@ -51,6 +54,21 @@
   if (courseFilter) courseFilter.addEventListener("input", function () {
     const query = courseFilter.value.toLowerCase();
     document.querySelectorAll(".card").forEach(function (card) { card.hidden = query && !card.dataset.title.includes(query); });
+  });
+  const courseSort = document.getElementById("course-sort");
+  if (courseSort) courseSort.addEventListener("change", function () {
+    const key = courseSort.value;
+    const cards = Array.from(document.querySelectorAll(".cards .card"));
+    cards.sort(function (a, b) {
+      // почти пройденные и лучшие по оценке — сверху; полностью пройденные курсы — в конце списка по прогрессу
+      const score = function (card) {
+        const value = Number(card.dataset[key]);
+        return key === "percent" && value === 100 ? -1 : value;
+      };
+      if (key === "percent" || key === "rating") return score(b) - score(a) || a.dataset.title.localeCompare(b.dataset.title, "ru");
+      return a.dataset[key].localeCompare(b.dataset[key], "ru") || a.dataset.title.localeCompare(b.dataset.title, "ru");
+    });
+    cards.forEach(function (card) { card.parentElement.append(card); });
   });
   const tableFilter = document.getElementById("table-filter");
   if (tableFilter) tableFilter.addEventListener("input", function () {
@@ -83,9 +101,11 @@
   });
 
   // ---- код: подсветка и кнопка «Копировать» -----------------------------------
-  if (window.hljs) {
-    document.querySelectorAll("pre code:not(.nohighlight)").forEach(function (el) { window.hljs.highlightElement(el); });
+  function highlightCode(container) {
+    if (!window.hljs) return;
+    container.querySelectorAll("pre code:not(.nohighlight)").forEach(function (el) { window.hljs.highlightElement(el); });
   }
+  highlightCode(document);
   function copyText(text, done) {
     if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done); return; }
     const area = document.createElement("textarea");
@@ -112,20 +132,23 @@
   });
 
   // ---- формулы KaTeX ------------------------------------------------------------
-  if (window.renderMathInElement) {
-    document.querySelectorAll(".content, .task").forEach(function (el) {
-      // В Markdown ноутбуков формулы пишут в $...$, в шагах Stepik — в \( \) и \[ \]
-      const dollar = el.classList.contains("notebook") ? [{ left: "$", right: "$", display: false }] : [];
-      window.renderMathInElement(el, {
-        delimiters: [
-          { left: "$$", right: "$$", display: true },
-          { left: "\\[", right: "\\]", display: true },
-          { left: "\\(", right: "\\)", display: false },
-        ].concat(dollar),
-        throwOnError: false,
-      });
+  function renderFormulas(el) {
+    if (!window.renderMathInElement) return;
+    // В ноутбуках и своих уроках формулы пишут в $...$, в шагах Stepik — в \( \) и \[ \]
+    const hasDollar = el.classList.contains("notebook") || el.closest(".dollar-math, .own-task");
+    const dollar = hasDollar ? [{ left: "$", right: "$", display: false }] : [];
+    window.renderMathInElement(el, {
+      delimiters: [
+        { left: "$$", right: "$$", display: true },
+        { left: "\\[", right: "\\]", display: true },
+        { left: "\\(", right: "\\)", display: false },
+      ].concat(dollar),
+      throwOnError: false,
     });
   }
+  document.querySelectorAll(".content, .task:not(.own-task):not(.form)").forEach(renderFormulas);
+  // Нужна предпросмотру в редакторе: текст там появляется после загрузки страницы
+  window.renderSiteContent = function (el) { highlightCode(el); renderFormulas(el); };
 
   // ---- страница шага -------------------------------------------------------------
   const step = document.getElementById("step");
@@ -135,14 +158,35 @@
   const status = document.getElementById("save-status");
 
   // Заголовок X-Requested-With обязателен: без него сайт отклоняет изменяющие запросы (защита от чужих форм)
-  function put(url, body) {
+  function put(url, body) { return send("PUT", url, body); }
+  function send(method, url, body) {
     return fetch(url, {
-      method: "PUT",
+      method: method,
       headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" },
       body: JSON.stringify(body),
     });
   }
   function showStatus(text) { if (status) status.textContent = text; }
+
+  function markPin(isPassed) {
+    const pin = document.querySelector(".pin.current");
+    if (pin) pin.classList.toggle("done", Boolean(isPassed));
+  }
+
+  // ---- меню курса: текущий урок виден сразу, на телефоне меню открывается кнопкой ----
+  const sidebar = document.getElementById("sidebar");
+  const menuToggle = document.getElementById("menu-toggle");
+  const currentLesson = sidebar.querySelector(".current");
+  if (currentLesson) sidebar.scrollTop = currentLesson.offsetTop - sidebar.clientHeight / 2;
+  const currentPin = document.querySelector(".pin.current");
+  if (currentPin) currentPin.parentElement.scrollLeft = currentPin.offsetLeft - currentPin.parentElement.clientWidth / 2;
+  function setMenu(isOpen) {
+    document.body.classList.toggle("menu-open", isOpen);
+    menuToggle.setAttribute("aria-expanded", String(isOpen));
+    if (isOpen && currentLesson) sidebar.scrollTop = currentLesson.offsetTop - sidebar.clientHeight / 2;
+  }
+  menuToggle.addEventListener("click", function () { setMenu(!document.body.classList.contains("menu-open")); });
+  document.addEventListener("keydown", function (event) { if (event.key === "Escape") setMenu(false); });
 
   put("/api/last-viewed/" + courseId, { step_id: stepId });
 
@@ -159,11 +203,96 @@
     put("/api/progress/" + stepId, { passed: passed.checked })
       .then(function (response) { return response.json(); })
       .then(function (data) {
-        const item = document.querySelector(".step-list li.current");
-        if (item) item.classList.toggle("done", Boolean(data.passed));
+        markPin(data.passed);
         showStatus("Отметка сохранена");
       })
       .catch(function () { showStatus("Ошибка сохранения отметки"); });
+  });
+
+  // ---- задание своего урока: ответ проверяет сервер -----------------------------
+  const task = document.getElementById("own-task");
+  const orderList = task && task.querySelector(".order-list");
+  if (orderList) orderList.addEventListener("click", function (event) {
+    const button = event.target.closest("button[data-offset]");
+    if (!button) return;
+    const slots = Array.from(orderList.querySelectorAll(".order-slot"));
+    const index = slots.indexOf(button.closest("li").querySelector(".order-slot"));
+    const target = index + Number(button.dataset.offset);
+    if (!slots[target]) return;
+    const moved = slots[index].firstElementChild;
+    slots[index].append(slots[target].firstElementChild);
+    slots[target].append(moved);
+    document.getElementById("task-result").textContent = "";
+    // фокус переходит за элементом, чтобы двигать его дальше с клавиатуры; у крайнего — на другую кнопку
+    const buttons = Array.from(orderList.children[target].querySelectorAll("button"));
+    const same = buttons.find(function (item) { return item.dataset.offset === button.dataset.offset; });
+    (same.disabled ? buttons.find(function (item) { return !item.disabled; }) : same).focus();
+  });
+  function readAnswer() {
+    if (orderList) {
+      const values = Array.from(orderList.querySelectorAll(".order-value"));
+      return { order: values.map(function (value) { return Number(value.dataset.index); }) };
+    }
+    if (task.elements.text) return { text: task.elements.text.value };
+    const inputs = Array.from(task.querySelectorAll("input[name=choice]"));
+    return { choices: inputs.map(function (input) { return input.checked; }) };
+  }
+  // Текст ответа вставляется как текст. Подсказку и пояснение сервер уже очистил
+  function showTaskText(id, html) {
+    const block = document.getElementById(id);
+    const content = block.querySelector(".content");
+    block.hidden = !html;
+    content.innerHTML = html || "";
+    if (html) window.renderSiteContent(content);
+  }
+  function addSpan(parent, className, text) {
+    const span = document.createElement("span");
+    span.className = className;
+    span.textContent = text;
+    parent.append(span, " ");
+  }
+  function showTaskState(state) {
+    const hasLimit = state.attempts_left !== null;
+    document.getElementById("task-points").textContent = "Баллы: " + state.points + " из " + state.max_points;
+    document.getElementById("task-left").textContent = hasLimit ? "Осталось попыток: " + state.attempts_left : "";
+    task.querySelector("button[type=submit]").disabled = state.attempts_left === 0;
+    showTaskText("task-hint", state.hint);
+    showTaskText("task-explanation", state.explanation);
+    const history = document.getElementById("task-history");
+    const items = state.attempts.map(function (attempt) {
+      const item = document.createElement("li");
+      addSpan(item, "muted", attempt.time);
+      addSpan(item, attempt.is_correct ? "status-correct" : "status-wrong", attempt.is_correct ? "верно" : "неверно");
+      addSpan(item, "", attempt.answer);
+      return item;
+    });
+    history.querySelector(".attempts").replaceChildren(...items);
+    history.hidden = items.length === 0;
+  }
+  if (task) task.addEventListener("submit", function (event) {
+    event.preventDefault();
+    const result = document.getElementById("task-result");
+    const answer = readAnswer();
+    if (answer.choices && !answer.choices.includes(true)) {
+      result.className = "";
+      result.textContent = "Выберите вариант ответа";
+      return;
+    }
+    send("POST", "/api/tasks/" + stepId + "/check", answer)
+      .then(function (response) {
+        return response.json().then(function (data) {
+          if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Не удалось проверить ответ");
+          return data;
+        });
+      })
+      .then(function (data) {
+        const isOver = data.state.attempts_left === 0;
+        result.className = data.correct ? "status-correct" : "status-wrong";
+        result.textContent = data.correct ? "Верно!" : (isOver ? "Неверно. Попытки закончились" : "Неверно. Попробуйте ещё раз");
+        showTaskState(data.state);
+        if (data.correct) { passed.checked = true; markPin(true); }
+      })
+      .catch(function (error) { result.className = "status-wrong"; result.textContent = error.message; });
   });
 
   document.querySelectorAll("textarea[data-api]").forEach(function (area) {

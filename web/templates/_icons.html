@@ -1,0 +1,7 @@
+{# Значки шагов: нарисованы для сайта, цвет берётся из текста #}
+{% macro step_icon(type) %}
+{% if type == 'video' %}<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z" fill="currentColor"/></svg>
+{% elif type in ('code', 'sql') %}<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4l4 4-4 4M8.5 12.5h5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+{% elif type != 'text' %}<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.3 6a2.7 2.7 0 1 1 4.2 2.2c-1 .7-1.5 1.1-1.5 2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="13" r="1" fill="currentColor"/></svg>
+{% endif %}
+{% endmacro %}

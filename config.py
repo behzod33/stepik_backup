@@ -115,6 +115,7 @@ DOWNLOAD_EXTENSIONS = read_extensions()
 
 WEB_HOST = read_env_str('WEB_HOST', '127.0.0.1')
 WEB_PORT = read_env_int('WEB_PORT', default=8000, min_value=1, max_value=65535)
+PYODIDE_ENABLED = read_env_str('PYODIDE_ENABLED', 'true').lower() == 'true'
 DB_BACKUPS_KEEP = read_env_int('DB_BACKUPS_KEEP', default=10, min_value=1, max_value=1000)
 LOG_LEVEL = read_env_choice('LOG_LEVEL', 'INFO', LOG_LEVELS)
 

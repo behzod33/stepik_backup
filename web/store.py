@@ -5,7 +5,7 @@ import sqlite3
 from web.db import now_iso
 
 # Таблицы с текстом владельца к шагу — одинаковой структуры
-TEXT_TABLES = frozenset(['notes', 'answers'])
+TEXT_TABLES = frozenset(['notes', 'answers', 'code_drafts'])
 
 
 def get_local_passed(connection: sqlite3.Connection, course_id: int) -> set[int]:
@@ -18,11 +18,15 @@ def get_local_passed(connection: sqlite3.Connection, course_id: int) -> set[int]
 
 
 def save_step_passed(connection: sqlite3.Connection, step_id: int, course_id: int, is_passed: bool) -> None:
-    """Сохраняет локальную отметку «Пройдено» (Stepik-прогресс не меняется)."""
+    """Сохраняет локальную отметку «Пройдено» (Stepik-прогресс не меняется).
+
+    Повторная отметка не меняет updated_at: по нему статистика определяет день, когда шаг пройден.
+    """
     with connection:
         connection.execute(
             'INSERT INTO step_progress(step_id, course_id, passed, updated_at) VALUES (?, ?, ?, ?) '
-            'ON CONFLICT(step_id) DO UPDATE SET passed = excluded.passed, updated_at = excluded.updated_at',
+            'ON CONFLICT(step_id) DO UPDATE SET passed = excluded.passed, updated_at = excluded.updated_at '
+            'WHERE passed != excluded.passed',
             (step_id, course_id, int(is_passed), now_iso()),
         )
 

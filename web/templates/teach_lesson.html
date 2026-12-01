@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% from "_icons.html" import step_icon %}
+{% from "_teach.html" import item_actions %}
+{% macro option_row(text, is_correct) %}<div class="option-row"><input type="checkbox" {% if is_correct %}checked{% endif %} aria-label="Правильный вариант"><input type="text" value="{{ text }}" aria-label="Текст варианта"><button type="button" class="icon-btn" aria-label="Удалить вариант">✕</button></div>{% endmacro %}
+{% macro pair_row(first, second) %}<div class="option-row"><input type="text" value="{{ first }}" maxlength="1000" aria-label="Левая часть"><span aria-hidden="true">→</span><input type="text" value="{{ second }}" maxlength="1000" aria-label="Правая часть"><button type="button" class="icon-btn" aria-label="Удалить пару">✕</button></div>{% endmacro %}
+{% macro sample_row(given, expected) %}<div class="option-row sample-row"><textarea rows="3" spellcheck="false" aria-label="Ввод" placeholder="Ввод">
+{{ given }}</textarea><textarea rows="3" spellcheck="false" aria-label="Ожидаемый вывод" placeholder="Ожидаемый вывод">
+{{ expected }}</textarea><button type="button" class="icon-btn" aria-label="Удалить пример">✕</button></div>{% endmacro %}
+{% block title %}Редактор: {{ lesson.title }}{% endblock %}
+{% block content %}
+{% set api = '/api/teach/courses/' ~ course.course_id %}
+<nav class="crumbs"><a href="/teach">Преподавание</a> / <a href="/teach/{{ course.course_id }}">{{ course.title }}</a> / {{ lesson.title }}</nav>
+<form class="inline-form lesson-name" data-api="{{ api }}/items/lesson/{{ lesson.lesson_id }}" data-method="PUT">
+  <input type="text" name="title" required maxlength="200" value="{{ lesson.title }}" aria-label="Название урока">
+  <button type="submit" class="btn">Переименовать</button>
+</form>
+<div class="editor-steps">
+  <nav class="pins" aria-label="Шаги урока">
+  {% for step in lesson.steps %}
+    <a class="pin{% if selected and step.step_id == selected.step_id %} current{% endif %}" href="?step={{ step.step_id }}" title="Шаг {{ step.position }} · {{ step_labels.get(step.type, step.type) }}" aria-label="Шаг {{ step.position }}: {{ step_labels.get(step.type, step.type) }}">{{ step_icon(step.type) or step.position }}</a>
+  {% endfor %}
+  </nav>
+  <span class="row">
+  {% for type, label in (('text', 'Теория'), ('video', 'Видео'), ('choice', 'Тест'), ('number', 'Число'), ('string', 'Строка'), ('matching', 'Сопоставление'), ('sorting', 'Сортировка'), ('code', 'Код')) %}
+    <button type="button" class="btn" data-api="{{ api }}/lessons/{{ lesson.lesson_id }}/steps" data-method="POST" data-type="{{ type }}">+ {{ label }}</button>
+  {% endfor %}
+  </span>
+</div>
+<p id="teach-status" class="status-line" role="status"></p>
+{% if selected %}
+<div class="page-head">
+  <h2>Шаг {{ selected.position }} · {{ step_labels.get(selected.type, selected.type) }}</h2>
+  {{ item_actions(course.course_id, 'step', selected.step_id, 'Шаг ' ~ selected.position) }}
+</div>
+<form class="form" id="step-editor" data-save="{{ api }}/steps/{{ selected.step_id }}" data-preview="{{ api }}/preview" data-files="{{ api }}/files"
+  data-view="/course/{{ course.course_id }}/lesson/{{ lesson.lesson_id }}/step/{{ selected.position }}">
+  <label class="format-choice">Формат текста
+    <select name="format">
+      <option value="markdown" {% if source.format == 'markdown' %}selected{% endif %}>Markdown</option>
+      <option value="html" {% if source.format == 'html' %}selected{% endif %}>HTML</option>
+    </select>
+  </label>
+  {% if selected.type == 'video' %}
+  <div class="task">
+    <label>Видео (.mp4 или .webm) <input type="file" id="video-file" accept=".mp4,.webm"></label>
+    <input type="hidden" name="video_url" value="{{ source.video_url }}">
+    <p class="small muted" id="video-name">{% if source.video_url %}Добавлено: {{ source.video_url.rsplit('/', 1)[-1] }}{% else %}Видео пока нет{% endif %}</p>
+  </div>
+  {% endif %}
+  <label>Текст шага <textarea name="text" id="step-text" rows="18" maxlength="1000000" spellcheck="true">{{ source.text }}</textarea></label>
+  <label>Добавить картинку или файл <input type="file" id="attach-file" accept="{{ accept }}"></label>
+  <p class="small muted">Формулы: <code>$x^2$</code> в строке, <code>$$x^2$$</code> отдельно. Код в Markdown: <code>```python</code>.</p>
+  {% if selected.type == 'choice' %}
+  <fieldset class="task">
+    <legend>Варианты ответа: отметьте правильные</legend>
+    <label class="check"><input type="checkbox" name="is_multiple" {% if source.is_multiple %}checked{% endif %}> Несколько правильных ответов</label>
+    <div id="task-rows" data-kind="options">
+    {% for option in source.options %}{{ option_row(option.text, option.is_correct) }}{% endfor %}
+    </div>
+    <button type="button" class="btn" id="add-row">+ Вариант</button>
+    <template id="row-template">{{ option_row('', false) }}</template>
+  </fieldset>
+  {% elif selected.type == 'matching' %}
+  <fieldset class="task">
+    <legend>Правильные пары: правую часть сайт перемешает сам</legend>
+    <div id="task-rows" data-kind="pairs">
+    {% for pair in source.pairs or [] %}{{ pair_row(pair.first, pair.second) }}{% endfor %}
+    </div>
+    <button type="button" class="btn" id="add-row">+ Пара</button>
+    <template id="row-template">{{ pair_row('', '') }}</template>
+  </fieldset>
+  {% elif selected.type == 'number' %}
+  <fieldset class="task form">
+    <legend>Правильный ответ</legend>
+    <label>Число <input type="number" name="number" step="any" value="{{ source.number if source.number is not none else '' }}" {% if has_task %}required{% endif %}></label>
+    <label>Допустимая погрешность <input type="number" name="tolerance" step="any" min="0" value="{{ source.tolerance or 0 }}"></label>
+  </fieldset>
+  {% elif selected.type == 'string' %}
+  <fieldset class="task form">
+    <legend>Правильный ответ</legend>
+    <label>Подходящие ответы, каждый с новой строки <textarea name="answers" data-lines rows="4">{{ (source.answers or [])|join('\n') }}</textarea></label>
+    <label class="check"><input type="checkbox" name="is_case_sensitive" {% if source.is_case_sensitive %}checked{% endif %}> Различать большие и маленькие буквы</label>
+  </fieldset>
+  {% elif selected.type == 'sorting' %}
+  <fieldset class="task form">
+    <legend>Правильный порядок</legend>
+    <label>Элементы, каждый с новой строки: сайт перемешает их сам <textarea name="items" data-lines rows="6">{{ (source['items'] or [])|join('\n') }}</textarea></label>
+  </fieldset>
+  {% elif selected.type == 'code' %}
+  <fieldset class="task form">
+    <legend>Задание с кодом на Python</legend>
+    <label>Начальный код <textarea name="code_template" class="code-area" rows="8" maxlength="100000" spellcheck="false">
+{{ source.code_template }}</textarea></label>
+    <strong>Примеры для проверки</strong>
+    <div id="task-rows" data-kind="samples">
+    {% for sample in source.samples or [] %}{{ sample_row(sample.input, sample.output) }}{% endfor %}
+    </div>
+    <button type="button" class="btn" id="add-row">+ Пример</button>
+    <template id="row-template">{{ sample_row('', '') }}</template>
+    <p class="small muted">Код запускается в браузере. Проверка на примерах не начисляет баллы и не отмечает шаг: если решение готово, отметьте его сами.</p>
+  </fieldset>
+  {% endif %}
+  {% if is_task_type %}
+  <fieldset class="task form">
+    <legend>Баллы и попытки</legend>
+    <div class="form-pair">
+      <label>Баллы за верный ответ <input type="number" name="points" data-number min="0" max="1000" required value="{{ source.points }}"></label>
+      <label>Число попыток (0 — без ограничений) <input type="number" name="max_attempts" data-number min="0" max="1000" required value="{{ source.max_attempts }}"></label>
+    </div>
+    <label>Подсказка — после первой ошибки <textarea name="hint" data-text rows="2" maxlength="100000">{{ source.hint }}</textarea></label>
+    <label>Пояснение — после верного ответа или последней попытки <textarea name="explanation" data-text rows="3" maxlength="100000">{{ source.explanation }}</textarea></label>
+  </fieldset>
+  {% endif %}
+  {% if is_task_type and not has_task %}<p class="notice small">Это копия задания Stepik. Чтобы сайт проверял ответ, укажите правильный ответ. Если оставить поля пустыми, можно менять только текст.</p>{% endif %}
+  <div class="row editor-save">
+    <button type="submit" class="btn btn-primary">Сохранить</button>
+    <button type="submit" class="btn" value="view">Сохранить и посмотреть</button>
+    <button type="button" class="btn" id="preview-button">Предпросмотр текста</button>
+  </div>
+</form>
+<section class="task" id="preview" hidden><h3>Предпросмотр текста</h3><div class="content dollar-math" id="preview-content"></div></section>
+{% else %}<div class="empty">В уроке пока нет шагов. Добавьте первый кнопками выше.</div>{% endif %}
+{% endblock %}
+{% block scripts %}<script src="/static/js/teach.js"></script>{% endblock %}

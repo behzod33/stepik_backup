@@ -3,6 +3,7 @@
 import logging
 import re
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -10,7 +11,16 @@ from bs4 import BeautifulSoup
 
 from storage.manifest import MANIFEST_NAME
 from utils import sha256_file
-from web.archive import CourseArchive, LessonEntry, StepEntry, list_courses, read_step_json
+from web.archive import (
+    SYLLABUS_FILE,
+    CourseArchive,
+    CourseRoots,
+    LessonEntry,
+    StepEntry,
+    find_course_dirs,
+    list_courses,
+    read_step_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +35,10 @@ MARK_END = ']]'
 ELLIPSIS = ' … '
 WORD_PATTERN = re.compile(r'\w+', flags=re.UNICODE)
 CASEFOLD_FUNCTION = 'py_casefold'
+
+# База → отметки файлов курсов при прошлой проверке индекса
+_CHECKED_STAMPS: dict[Path, tuple[tuple[str, int, int], ...]] = {}
+_REFRESH_LOCK = threading.Lock()
 
 
 class SearchRow(TypedDict):
@@ -55,17 +69,20 @@ def create_search_table(connection: sqlite3.Connection) -> None:
         )
 
 
-def reindex_changed_courses(connection: sqlite3.Connection, courses_dir: Path) -> int:
-    """Переиндексирует курсы, у которых SHA-256 manifest.json отличается от index_state. Возвращает их число."""
+def reindex_changed_courses(connection: sqlite3.Connection, roots: CourseRoots) -> int:
+    """Переиндексирует курсы, у которых изменился SHA-256 из index_state. Возвращает их число.
+
+    У курсов Stepik сравнивается manifest.json. У своих курсов его нет, вместо него — syllabus.json:
+    в нём при каждой правке меняется updated_at.
+    """
     table = find_search_table(connection)
     known_hashes = {
         int(row['course_id']): str(row['manifest_sha256'])
         for row in connection.execute('SELECT course_id, manifest_sha256 FROM index_state')
     }
     reindexed = 0
-    for course in list_courses(courses_dir):
-        manifest_path = course.course_dir / MANIFEST_NAME
-        manifest_hash = sha256_file(manifest_path) if manifest_path.is_file() else ''
+    for course in list_courses(roots):
+        manifest_hash = sha256_file(_find_hashed_path(course.course_dir))
         if known_hashes.get(course.course_id) == manifest_hash:
             continue
         _index_course(connection, table, course)
@@ -76,6 +93,25 @@ def reindex_changed_courses(connection: sqlite3.Connection, courses_dir: Path) -
         reindexed += 1
     logger.info('Поисковый индекс: переиндексировано курсов — %s', reindexed)
     return reindexed
+
+
+def refresh_search_index(connection: sqlite3.Connection, db_path: Path, roots: CourseRoots) -> None:
+    """Обновляет индекс перед поиском, если курсы изменились: их могли скачать и из терминала.
+
+    Сначала сравниваются время и размер файлов, хэши считаются только после изменений. Если обновить индекс
+    не удалось, поиск работает по прежнему индексу, а следующий запрос попробует снова.
+    """
+    with _REFRESH_LOCK:
+        try:
+            stamps = _build_index_stamps(roots)
+            if _CHECKED_STAMPS.get(db_path) == stamps:
+                return
+            with connection:
+                reindex_changed_courses(connection, roots)
+        except (OSError, sqlite3.OperationalError) as error:
+            logger.warning('Поисковый индекс не обновлён: %s', error)
+            return
+        _CHECKED_STAMPS[db_path] = stamps
 
 
 def search_steps(connection: sqlite3.Connection, query: str, limit: int) -> list[SearchRow]:
@@ -105,6 +141,21 @@ def build_step_text(step: dict[str, Any]) -> str:
     for code in (options.get('code_templates') or {}).values():
         parts.append(str(code or ''))
     return ' '.join(part for part in parts if part)
+
+
+def _build_index_stamps(roots: CourseRoots) -> tuple[tuple[str, int, int], ...]:
+    """Путь, время изменения и размер файла, по которому определяется изменение каждого курса."""
+    stamps = []
+    for course_dir in find_course_dirs(roots):
+        stat = _find_hashed_path(course_dir).stat()
+        stamps.append((str(course_dir), stat.st_mtime_ns, stat.st_size))
+    return tuple(stamps)
+
+
+def _find_hashed_path(course_dir: Path) -> Path:
+    """manifest.json курса Stepik или syllabus.json своего курса."""
+    manifest_path = course_dir / MANIFEST_NAME
+    return manifest_path if manifest_path.is_file() else course_dir / SYLLABUS_FILE
 
 
 def _index_course(connection: sqlite3.Connection, table: str, course: CourseArchive) -> None:

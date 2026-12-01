@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Сертификат{% endblock %}
+{% block body_class %}certificate-page{% endblock %}
+{% block content %}
+<div class="no-print">
+  <nav class="crumbs"><a href="{{ summary.url }}">{{ summary.title }}</a> / Сертификат</nav>
+  <div class="row certificate-tools">
+    <label for="certificate-name">Ваше имя</label>
+    <input type="text" id="certificate-name" maxlength="100" autocomplete="off">
+    <button type="button" class="btn btn-primary" id="print-certificate">Распечатать или сохранить в PDF</button>
+  </div>
+  <p class="small muted">Имя видно только на этой странице, сайт его не сохраняет.</p>
+</div>
+<article class="certificate">
+  <p class="certificate-kind">Личный сертификат</p>
+  <p id="certificate-owner" class="certificate-owner">Имя не указано</p>
+  <p>прохождение курса отмечено на личном учебном сайте</p>
+  <h1>{{ summary.title }}</h1>
+  <p>Пройдено шагов: {{ summary.passed }} из {{ summary.steps }}{% if summary.max_points %} · Баллы: {{ summary.points }} из {{ summary.max_points }}{% endif %}</p>
+  {% if finished_on %}<p>Последний шаг отмечен на сайте {{ finished_on.strftime('%d.%m.%Y') }}</p>{% endif %}
+  <p class="certificate-note"><strong>Это не сертификат Stepik.</strong> Он создан на личном компьютере для себя, не выдан Stepik или авторами курса и не подтверждает квалификацию.</p>
+</article>
+{% endblock %}
+{% block scripts %}<script src="/static/js/course.js"></script>{% endblock %}

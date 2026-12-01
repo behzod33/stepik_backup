@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Активность{% endblock %}
+{% block content %}
+<h1>Активность</h1>
+<div class="stats">
+  <div class="stat"><strong>{{ activity.streak }}</strong><span>серия, дней</span><span class="small muted">рекорд: {{ activity.best_streak }}</span></div>
+  <div class="stat"><strong>{{ activity.today }}</strong><span>шагов сегодня</span><span class="small muted">цель: <span id="goal-text">{{ goal }}</span></span></div>
+  <div class="stat"><strong>{{ activity.week }}</strong><span>шагов с понедельника</span></div>
+  <div class="stat"><strong>{{ activity.total }}</strong><span>шагов всего</span></div>
+</div>
+<section class="task">
+  <h2>Цель на день</h2>
+  <div class="bar goal-bar"><span id="goal-bar" data-today="{{ activity.today }}" data-pct="{{ [100, activity.today * 100 // goal]|min }}"></span></div>
+  <form class="row" id="goal-form">
+    <label for="goal">Шагов в день</label>
+    <input type="number" id="goal" name="steps" min="1" max="500" required value="{{ goal }}">
+    <button type="submit" class="btn">Сохранить</button>
+    <span id="goal-status" role="status"></span>
+  </form>
+</section>
+<section class="task">
+  <h2>Календарь за год</h2>
+  <div class="calendar" id="calendar" tabindex="0" role="img" aria-label="Календарь занятий за год: всего {{ activity.total }} шагов, рекорд — {{ activity.best_streak }} дней подряд">
+  {% for week in activity.weeks %}<div class="calendar-week">{% for item in week %}<span class="day level-{{ item.level }}" title="{{ item.day.strftime('%d.%m.%Y') }}: шагов — {{ item.count }}"></span>{% endfor %}</div>{% endfor %}
+  </div>
+  <p class="small muted calendar-legend">Меньше {% for level in range(5) %}<span class="day level-{{ level }}"></span>{% endfor %} больше</p>
+</section>
+<h2>Курсы, которые прохожу</h2>
+{% for item in courses %}
+<article class="task forecast">
+  <div><a href="{{ item.summary.url }}"><strong>{{ item.summary.title }}</strong></a>
+    <div class="bar"><span data-pct="{{ item.summary.percent }}"></span></div>
+    <p class="small muted">Осталось шагов: {{ item.summary.steps - item.summary.passed }}</p></div>
+  <div>
+    <p>{% if item.finish %}Закончите примерно <strong>{{ item.finish.strftime('%d.%m.%Y') }}</strong>{% else %}<span class="muted">Прогноза нет: мало занятий за последние 14 дней</span>{% endif %}</p>
+    {% if item.deadline_text %}<p class="small{% if item.is_late %} status-wrong{% endif %}">{{ item.deadline_text|capitalize }}{% if item.is_late %} — с таким темпом не успеть{% endif %}</p>{% endif %}
+  </div>
+</article>
+{% else %}<div class="empty">Начатых курсов пока нет.</div>{% endfor %}
+<p class="small muted">Учитываются шаги, которые вы отметили пройденными на этом сайте. Когда пройдены шаги на самом Stepik, неизвестно, поэтому здесь их нет. Прогноз строится по темпу последних 14 дней и не учитывает уроки, которых нет на сайте.</p>
+{% endblock %}
+{% block scripts %}<script src="/static/js/course.js"></script>{% endblock %}

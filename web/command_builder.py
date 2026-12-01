@@ -1,5 +1,6 @@
 """Команды страницы «Команды»: список разрешённых команд, проверка параметров, сборка аргументов."""
 
+import shlex
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -167,6 +168,17 @@ def build_command(key: str, values: ParamValues, backups_dir: Path) -> list[str]
     for param in spec.params:
         command.extend(_build_param(param, values.get(param.name, ''), backups_dir))
     return command
+
+
+def describe_command(command: list[str]) -> str:
+    """Команда для показа и запуска в терминале: без служебных опций и полного пути к проекту."""
+    script_index = next(index for index, part in enumerate(command) if part.endswith('.py'))
+    parts = []
+    for part in command[script_index:]:
+        path = Path(part)
+        is_project_path = path.is_absolute() and path.is_relative_to(config.PROJECT_ROOT)
+        parts.append(path.relative_to(config.PROJECT_ROOT).as_posix() if is_project_path else part)
+    return shlex.join(['python', *parts])
 
 
 def find_progress_files(backups_dir: Path) -> list[str]:

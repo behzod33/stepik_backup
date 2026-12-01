@@ -3,25 +3,30 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Мои курсы{% endblock %} · Stepik офлайн</title>
+<title>{% block title %}Моё обучение{% endblock %} · Stepik офлайн</title>
 <script src="/static/js/theme.js"></script>
 <link rel="stylesheet" href="/static/vendor/highlight/github.min.css" id="hl-light">
 <link rel="stylesheet" href="/static/vendor/highlight/github-dark.min.css" id="hl-dark" disabled>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/static/css/app.css">
-<link rel="icon" href="/static/img/stepik-favicon.ico" type="image/x-icon">
+<link rel="icon" href="/static/img/stepik-icon-light.svg" type="image/svg+xml" id="favicon">
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
 <header class="topbar">
-  <a class="brand" href="/"><img class="brand-logo" src="/static/img/stepik-logo.svg" alt="Stepik" height="22"> <span>офлайн</span></a>
-  <form class="search" action="/search" method="get" role="search">
-    <input type="search" name="q" value="{{ q|default('') }}" placeholder="Поиск по всем шагам…" aria-label="Поиск">
-  </form>
+  <a class="brand" href="/" title="Моё обучение"><img class="brand-logo" src="/static/img/stepik-logo.svg" alt="Stepik"><span>офлайн</span></a>
+  {% block topbar %}
   <nav class="nav">
+    <a href="/">Обучение</a>
     <a href="/catalog">Каталог</a>
+    <a href="/activity">Активность</a>
+    <a href="/teach">Преподавание</a>
     <a href="/tools">Команды</a>
-    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Тема оформления" title="Тема: как в системе">◐</button>
   </nav>
+  <form class="search" action="/search" method="get" role="search">
+    <input type="search" name="q" value="{{ q|default('') }}" placeholder="Поиск…" aria-label="Поиск по всем шагам">
+  </form>
+  {% endblock %}
+  <button type="button" class="icon-btn" id="theme-toggle" aria-label="Тема оформления" title="Тема: как в системе">◐</button>
 </header>
 <main class="{% block main_class %}container{% endblock %}">
 {% block content %}{% endblock %}

@@ -1,8 +1,15 @@
 """Pydantic-модели запросов и ответов JSON API сайта (раздел 9.3 ТЗ)."""
 
+from datetime import date
+
 from pydantic import BaseModel, Field
 
 MAX_TEXT_LENGTH = 100_000
+MAX_TITLE_LENGTH = 200
+MAX_TASK_ITEMS = 20
+MAX_ANSWER_LENGTH = 1000
+MAX_RATING = 5
+MAX_DAILY_GOAL = 500
 
 
 class PassedIn(BaseModel):
@@ -70,6 +77,17 @@ class CourseProgressOut(BaseModel):
     steps: list[StepProgressOut]
 
 
+class CourseMarks(BaseModel):
+    """Личные отметки курса: списки, оценка, отзыв и срок."""
+
+    is_favorite: bool = False
+    is_wishlist: bool = False
+    is_archived: bool = False
+    rating: int = 0
+    review: str = ''
+    deadline: date | None = None
+
+
 class CourseSummaryOut(BaseModel):
     """Карточка загруженного курса."""
 
@@ -84,6 +102,12 @@ class CourseSummaryOut(BaseModel):
     access: str | None
     continue_url: str | None
     has_last_viewed: bool
+    is_own: bool
+    points: int
+    max_points: int
+    can_get_certificate: bool
+    marks: CourseMarks
+    deadline_text: str | None
 
 
 class StepBriefOut(BaseModel):
@@ -123,7 +147,8 @@ class CourseDetailOut(BaseModel):
 
     course_id: int
     title: str
-    stepik_url: str
+    summary: str
+    stepik_url: str | None
     sections: list[SectionOut]
 
 
@@ -165,6 +190,7 @@ class CodeTaskOut(BaseModel):
     memory_limit: float | None
     samples: list[CodeSampleOut]
     templates: list[CodeTemplateOut]
+    python_template: str | None
 
 
 class ChoiceOptionOut(BaseModel):
@@ -180,6 +206,35 @@ class ChoiceOut(BaseModel):
     is_multiple: bool
     status: str | None
     options: list[ChoiceOptionOut]
+
+
+class TaskOut(BaseModel):
+    """Задание своего урока без правильных ответов; prompts — левые части пар сопоставления."""
+
+    kind: str
+    is_multiple: bool
+    options: list[str]
+    prompts: list[str]
+
+
+class AttemptOut(BaseModel):
+    """Ответ на задание своего урока."""
+
+    time: str
+    is_correct: bool
+    answer: str
+
+
+class TaskStateOut(BaseModel):
+    """Баллы и попытки; подсказка и пояснение появляются, только когда их можно показать."""
+
+    is_solved: bool
+    points: int
+    max_points: int
+    attempts_left: int | None
+    hint: str | None
+    explanation: str | None
+    attempts: list[AttemptOut]
 
 
 class SubmissionOut(BaseModel):
@@ -211,13 +266,16 @@ class StepOut(BaseModel):
     type_label: str
     lesson_title: str
     url: str
-    stepik_url: str
+    stepik_url: str | None
+    is_own: bool
     is_available: bool
     unavailable_reason: str | None
     html: str
     video: VideoOut | None
     code: CodeTaskOut | None
     choice: ChoiceOut | None
+    task: TaskOut | None
+    task_state: TaskStateOut | None
     submissions: list[SubmissionOut]
     notebooks: list[NotebookLinkOut]
     passed: bool
@@ -225,6 +283,7 @@ class StepOut(BaseModel):
     stepik_passed: bool
     note: str
     answer: str
+    code_draft: str
     video_position: float
     prev_url: str | None
     next_url: str | None
@@ -248,3 +307,35 @@ class ToolRunRequest(BaseModel):
 
     command: str
     values: dict[str, str | bool] = Field(default_factory=dict)
+
+
+class TaskAnswerIn(BaseModel):
+    """Ответ на задание: отметки вариантов теста, текст или новый порядок показанных элементов."""
+
+    choices: list[bool] = Field(default_factory=list, max_length=MAX_TASK_ITEMS)
+    text: str = Field(default='', max_length=MAX_ANSWER_LENGTH)
+    order: list[int] = Field(default_factory=list, max_length=MAX_TASK_ITEMS)
+
+
+class TaskCheckOut(BaseModel):
+    """Результат проверки задания своего урока."""
+
+    correct: bool
+    state: TaskStateOut
+
+
+class CourseMarksIn(BaseModel):
+    """Изменённые отметки курса; поля, которых нет в запросе, не меняются."""
+
+    is_favorite: bool = False
+    is_wishlist: bool = False
+    is_archived: bool = False
+    rating: int = Field(default=0, ge=0, le=MAX_RATING)
+    review: str = Field(default='', max_length=MAX_TEXT_LENGTH)
+    deadline: date | None = None
+
+
+class DailyGoalIn(BaseModel):
+    """Цель: сколько шагов проходить в день."""
+
+    steps: int = Field(ge=1, le=MAX_DAILY_GOAL)

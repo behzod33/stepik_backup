@@ -1,0 +1,27 @@
+{# Поле параметра команды #}
+{% macro tool_param(command, param, info, hints, labels, progress_files) %}
+{% set field_id = 'tool-' ~ command.key ~ '-' ~ param.name %}
+{% if param.kind == 'flag' %}
+<label class="check{% if param.name == 'dry_run' %} check-safe{% endif %}"><input type="checkbox" name="{{ param.name }}" {% if param.is_checked %}checked data-default="1"{% endif %}> <span>{{ param.label }}{% if param.name in hints %}<small class="muted">{{ hints[param.name] }}</small>{% endif %}</span></label>
+{% elif param.kind == 'ids' %}
+<div class="course-picker" {% if info.is_local_only %}data-local-only{% endif %} {% if param.is_single %}data-single{% endif %} {% if param.is_required %}data-required{% endif %}>
+  <label for="{{ field_id }}">{{ 'Курс' if param.is_single else 'Курсы' }}{% if not param.is_required %} <span class="muted">— если не выбрать, все скачанные</span>{% endif %}</label>
+  <div class="chips"></div>
+  <input type="search" id="{{ field_id }}" class="picker-search" placeholder="Название или ID" autocomplete="off" maxlength="200" aria-describedby="{{ field_id }}-hint">
+  <div class="picker-list" hidden></div>
+  <small class="muted" id="{{ field_id }}-hint">Выберите курс из списка или введите его ID и нажмите Enter</small>
+  <input type="hidden" name="{{ param.name }}" value="">
+</div>
+{% elif param.kind in ('choice', 'progress_file') %}
+<label for="{{ field_id }}">{{ param.label }}</label>
+<select id="{{ field_id }}" name="{{ param.name }}">
+  <option value="">{{ 'Выберите файл' if param.is_required else 'По умолчанию' }}</option>
+  {% for option in (param.choices if param.kind == 'choice' else progress_files) %}<option value="{{ option }}">{{ labels.get(param.name, {}).get(option, option) }}</option>{% endfor %}
+</select>
+{% if param.kind == 'progress_file' and not progress_files %}<small class="muted">Файлов пока нет. Сначала сохраните прогресс</small>{% endif %}
+{% else %}
+<label for="{{ field_id }}">{{ param.label }}</label>
+<input type="text" id="{{ field_id }}" name="{{ param.name }}" maxlength="200" autocomplete="off">
+{% if param.name in hints %}<small class="muted">{{ hints[param.name] }}</small>{% endif %}
+{% endif %}
+{% endmacro %}

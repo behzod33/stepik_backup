@@ -9,11 +9,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from web.archive import CourseRoots
 from web.search import create_search_table, reindex_changed_courses
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 EXPORT_FORMAT = 1
 BUSY_TIMEOUT_SECONDS = 10
 BACKUP_PREFIX = 'learning_'
@@ -31,6 +32,25 @@ PROGRESS_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     'answers': ('step_id', ('step_id', 'course_id', 'text', 'updated_at')),
     'video_positions': ('step_id', ('step_id', 'course_id', 'seconds', 'updated_at')),
     'last_viewed': ('course_id', ('course_id', 'step_id', 'updated_at')),
+    'task_attempts': (
+        'attempt_id',
+        ('attempt_id', 'step_id', 'course_id', 'answer', 'is_correct', 'updated_at'),
+    ),
+    'course_marks': (
+        'course_id',
+        (
+            'course_id',
+            'is_favorite',
+            'is_wishlist',
+            'is_archived',
+            'rating',
+            'review',
+            'deadline',
+            'updated_at',
+        ),
+    ),
+    'settings': ('name', ('name', 'value', 'updated_at')),
+    'code_drafts': ('step_id', ('step_id', 'course_id', 'text', 'updated_at')),
 }
 
 SCHEMA_V1 = (
@@ -57,6 +77,30 @@ SCHEMA_V1 = (
 )""",
     """CREATE TABLE index_state (
   course_id INTEGER PRIMARY KEY, manifest_sha256 TEXT NOT NULL
+)""",
+)
+
+SCHEMA_V2 = (
+    """CREATE TABLE task_attempts (
+  attempt_id TEXT PRIMARY KEY, step_id INTEGER NOT NULL, course_id INTEGER NOT NULL,
+  answer TEXT NOT NULL, is_correct INTEGER NOT NULL, updated_at TEXT NOT NULL
+)""",
+    'CREATE INDEX task_attempts_step ON task_attempts(step_id)',
+    'CREATE INDEX task_attempts_course ON task_attempts(course_id)',
+    """CREATE TABLE course_marks (
+  course_id INTEGER PRIMARY KEY,
+  is_favorite INTEGER NOT NULL DEFAULT 0,
+  is_wishlist INTEGER NOT NULL DEFAULT 0,
+  is_archived INTEGER NOT NULL DEFAULT 0,
+  rating INTEGER NOT NULL DEFAULT 0,
+  review TEXT NOT NULL DEFAULT '',
+  deadline TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+)""",
+    'CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)',
+    """CREATE TABLE code_drafts (
+  step_id INTEGER PRIMARY KEY, course_id INTEGER NOT NULL,
+  text TEXT NOT NULL, updated_at TEXT NOT NULL
 )""",
 )
 
@@ -135,10 +179,10 @@ def import_progress(db_path: Path, data: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
-def rebuild_search_index(db_path: Path, courses_dir: Path) -> int:
-    """Перестраивает поисковый индекс курсов, у которых изменился manifest.json. Возвращает число курсов."""
+def rebuild_search_index(db_path: Path, roots: CourseRoots) -> int:
+    """Перестраивает поисковый индекс изменившихся курсов. Возвращает число курсов."""
     with _open_closing(db_path) as connection, connection:
-        return reindex_changed_courses(connection, courses_dir)
+        return reindex_changed_courses(connection, roots)
 
 
 def _open_closing(db_path: Path) -> closing[sqlite3.Connection]:
@@ -166,6 +210,12 @@ def _migrate_to_v1(connection: sqlite3.Connection) -> None:
     create_search_table(connection)
     if legacy_tables:
         _copy_legacy_rows(connection, legacy_tables)
+
+
+def _migrate_to_v2(connection: sqlite3.Connection) -> None:
+    """Попытки, отметки курсов, настройки и черновики кода; прежние таблицы не меняются."""
+    for statement in SCHEMA_V2:
+        connection.execute(statement)
 
 
 def _rename_legacy_tables(connection: sqlite3.Connection) -> set[str]:
@@ -271,4 +321,4 @@ def _list_tables(connection: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in rows}
 
 
-MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_migrate_to_v1]
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [_migrate_to_v1, _migrate_to_v2]

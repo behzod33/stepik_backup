@@ -38,7 +38,9 @@ from reports import add_course_result, add_error, finish_report, new_run_report,
 from storage.manifest import count_file_statuses, load_manifest, save_manifest
 from utils import make_stamp, read_json, say
 from web.app import create_app
+from web.authoring import OWN_COURSES_FOLDER
 from web.db import backup_database
+from web.own_backup import backup_own_courses
 
 logger = logging.getLogger(__name__)
 
@@ -313,13 +315,20 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    """Локальный сайт: копия learning.db, запуск uvicorn."""
+    """Локальный сайт: копии learning.db и своих курсов, запуск uvicorn."""
     copy = backup_database(config.DATA_DIR / 'learning.db', config.BACKUPS_DIR, config.DB_BACKUPS_KEEP)
     if copy:
         say(f'Копия базы сайта: {copy.name}')
+    _backup_own_courses()
     if args.host not in ('127.0.0.1', 'localhost', '::1'):
         say('ВНИМАНИЕ: сайт доступен всем устройствам в сети; авторизации нет.')
-    app = create_app(config.COURSES_DIR, config.DATA_DIR, config.CATALOG_DIR, dev=args.dev)
+    app = create_app(
+        config.COURSES_DIR,
+        config.DATA_DIR,
+        config.CATALOG_DIR,
+        dev=args.dev,
+        backups_dir=config.BACKUPS_DIR,
+    )
     shown_host = '127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host
     say(f'Сайт: http://{shown_host}:{args.port}/ (Ctrl+C — остановить)')
     uvicorn.run(app, host=args.host, port=args.port, log_level='warning')
@@ -338,6 +347,18 @@ def find_local_course_dirs(course_ids: list[int] | None) -> list[Path]:
         if is_selected:
             result.append(path)
     return result
+
+
+def _backup_own_courses() -> None:
+    """Копия своих курсов; если она не удалась, сайт всё равно запускается."""
+    try:
+        archive = backup_own_courses(config.DATA_DIR / OWN_COURSES_FOLDER, config.BACKUPS_DIR, config.DB_BACKUPS_KEEP)
+    except OSError as error:
+        logger.warning('Копия своих курсов не создана: %s', error)
+        say('ВНИМАНИЕ: копия своих курсов не создана, подробности — в логе.')
+        return
+    if archive:
+        say(f'Копия своих курсов: {archive.name}')
 
 
 def _rebuild_with_backup(course_dir: Path, course_id: int) -> None:

@@ -2,12 +2,13 @@
 
 import sqlite3
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from tests import web_fixtures as archive
-from web import store
+from web import learning_store, store
 from web.db import (
     PROGRESS_TABLES,
     SCHEMA_VERSION,
@@ -42,6 +43,11 @@ def fill_database(db_path: Path) -> None:
         store.save_step_text(connection, 'answers', archive.CODE_STEP_ID, COURSE, 'ответ')
         store.save_video_position(connection, archive.VIDEO_STEP_ID, COURSE, 12.5)
         store.save_last_viewed(connection, COURSE, archive.VIDEO_STEP_ID)
+        store.save_step_text(connection, 'code_drafts', archive.CODE_STEP_ID, COURSE, 'print(1)')
+        learning_store.save_marks(connection, COURSE, {'rating': 5, 'review': 'отзыв', 'deadline': date(2027, 1, 31)})
+        learning_store.save_daily_goal(connection, 7)
+        with connection:
+            learning_store.add_attempt(connection, archive.CHOICE_STEP_ID, COURSE, 'ответ', is_correct=True)
 
 
 def build_export(note_text: str, updated_at: str) -> dict[str, object]:
@@ -170,10 +176,10 @@ def test_search_index_is_rebuilt_only_when_manifest_changes(tmp_path: Path) -> N
     courses_dir = archive.build_archive(tmp_path)
     db_path = tmp_path / 'learning.db'
 
-    first_run = rebuild_search_index(db_path, courses_dir)
-    second_run = rebuild_search_index(db_path, courses_dir)
+    first_run = rebuild_search_index(db_path, (courses_dir,))
+    second_run = rebuild_search_index(db_path, (courses_dir,))
     manifest_path = courses_dir / archive.COURSE_DIR_NAME / 'manifest.json'
     manifest_path.write_text(manifest_path.read_text(encoding='utf-8') + ' ', encoding='utf-8')
-    third_run = rebuild_search_index(db_path, courses_dir)
+    third_run = rebuild_search_index(db_path, (courses_dir,))
 
     assert (first_run, second_run, third_run) == (1, 0, 1)

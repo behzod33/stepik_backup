@@ -1,31 +1,70 @@
 {% extends "base.html" %}
 {% block title %}{{ summary.title }}{% endblock %}
+{% block main_class %}course-page{% endblock %}
 {% block content %}
-<nav class="crumbs"><a href="/">Мои курсы</a> / {{ summary.title }}</nav>
-<div class="course-head">
-  {% if summary.cover_url %}<img class="course-cover" src="{{ summary.cover_url }}" alt="">{% endif %}
-  <div>
-    <h1>{{ summary.title }}</h1>
-    <p class="muted">{{ summary.lessons }} уроков · {{ summary.steps }} шагов{% if summary.access %} · доступ: {{ summary.access }}{% endif %} · <a href="{{ detail.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a></p>
-    <div class="bar"><span data-pct="{{ summary.percent }}"></span></div>
-    <p class="small">{{ summary.passed }} / {{ summary.steps }} шагов пройдено ({{ summary.percent }}%)</p>
-    {% if summary.continue_url %}<a class="btn btn-primary" href="{{ summary.continue_url }}">{% if summary.has_last_viewed %}Продолжить с места остановки{% else %}Начать курс{% endif %}</a>{% endif %}
+<section class="hero">
+  <div class="hero-inner">
+    <div>
+      <h1>{{ summary.title }}</h1>
+      {% if detail.summary %}<p class="hero-summary">{{ detail.summary }}</p>{% endif %}
+    </div>
+    <div class="hero-cover">{% if summary.cover_url %}<img src="{{ summary.cover_url }}" alt="">{% else %}<span class="cover-ph">{{ summary.title[:1] }}</span>{% endif %}</div>
   </div>
-</div>
-<div class="toc">
-{% for section in detail.sections %}
-  <section>
-    <h2>{{ section.position }}. {{ section.title }}</h2>
-    <ol class="lessons">
-    {% for lesson in section.lessons %}
-      {% set is_done = lesson.total and lesson.passed == lesson.total %}
-      <li class="{% if is_done %}is-done{% endif %}">
-        {% if lesson.total %}<a href="{{ lesson.url }}">{{ lesson.title }}</a>{% else %}<span class="muted">{{ lesson.title }} (нет шагов)</span>{% endif %}
-        <span class="lesson-meta">{% if is_done %}✓ {% endif %}{{ lesson.passed }}/{{ lesson.total }}</span>
-      </li>
+</section>
+<div class="course-columns">
+  <div class="toc">
+    <h2 class="toc-title">Программа курса</h2>
+    {% for section in detail.sections %}
+    {% set section_number = loop.index %}
+    <section class="module">
+      <h3><span>{{ section_number }}</span> {{ section.title }}</h3>
+      <ol class="lessons">
+      {% for lesson in section.lessons %}
+        {% set is_done = lesson.total and lesson.passed == lesson.total %}
+        <li class="{% if is_done %}is-done{% elif not lesson.total %}is-closed{% endif %}">
+          <span class="lesson-number">{{ section_number }}.{{ loop.index }}</span>
+          {% if lesson.total %}<a href="{{ lesson.url }}">{{ lesson.title }}</a>{% else %}<span>{{ lesson.title }} (нет шагов)</span>{% endif %}
+          {% if lesson.total %}<span class="lesson-meta">{% if is_done %}✓ {% endif %}{{ lesson.passed }}/{{ lesson.total }}</span>{% endif %}
+        </li>
+      {% endfor %}
+      </ol>
+    </section>
+    {% else %}
+    <div class="empty">В курсе пока нет уроков.</div>
     {% endfor %}
-    </ol>
-  </section>
-{% endfor %}
+  </div>
+  <aside class="course-side">
+    {% if summary.continue_url %}<a class="btn btn-primary btn-big" href="{{ summary.continue_url }}">{% if summary.has_last_viewed %}Продолжить{% else %}Начать курс{% endif %}</a>{% endif %}
+    {% if summary.is_own %}<a class="btn btn-big" href="/teach/{{ summary.course_id }}">Редактировать курс</a>{% endif %}
+    <div class="mark-buttons" data-course="{{ summary.course_id }}">
+      {% for mark, title in (('is_favorite', '♥ Избранное'), ('is_wishlist', '♡ Хочу пройти'), ('is_archived', 'В архиве')) %}
+      <button type="button" class="btn mark-btn" data-course="{{ summary.course_id }}" data-mark="{{ mark }}" aria-pressed="{{ 'true' if summary.marks[mark] else 'false' }}">{{ title }}</button>
+      {% endfor %}
+    </div>
+    {% if summary.can_get_certificate %}<a class="btn btn-big" href="/course/{{ summary.course_id }}/certificate">Сертификат</a>{% endif %}
+    <div class="side-box">
+      <strong>Прогресс</strong>
+      <div class="bar"><span data-pct="{{ summary.percent }}"></span></div>
+      <p>{{ summary.passed }} / {{ summary.steps }} шагов пройдено ({{ summary.percent }}%){% if summary.max_points %}<br>Баллы: {{ summary.points }} из {{ summary.max_points }}{% endif %}</p>
+      <strong>В курс входят</strong>
+      <p><b>{{ summary.lessons }}</b> уроков<br><b>{{ summary.steps }}</b> шагов</p>
+      {% if summary.access %}<p>Доступ: {{ summary.access }}</p>{% endif %}
+      {% if detail.stepik_url %}<a href="{{ detail.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a>{% endif %}
+    </div>
+    <form class="side-box course-notes" id="course-notes" data-course="{{ summary.course_id }}">
+      <label><strong>Закончить до</strong> <input type="date" name="deadline" value="{{ summary.marks.deadline or '' }}"></label>
+      {% if summary.deadline_text %}<p class="small">{{ summary.deadline_text|capitalize }}</p>{% endif %}
+      <fieldset class="stars"><legend><strong>Моя оценка</strong></legend>
+        {% for value in range(5, 0, -1) %}
+        <input type="radio" name="rating" id="star-{{ value }}" value="{{ value }}" {% if summary.marks.rating == value %}checked{% endif %}><label for="star-{{ value }}" title="{{ value }} из 5"><span class="visually-hidden">{{ value }} из 5</span>★</label>
+        {% endfor %}
+      </fieldset>
+      <button type="button" class="link-btn small" id="clear-rating">Убрать оценку</button>
+      <label><strong>Мой отзыв</strong> <textarea name="review" rows="4" maxlength="100000" placeholder="Виден только на этом сайте">{{ summary.marks.review }}</textarea></label>
+      <p class="small muted">Изменения сохраняются сами и не отправляются на Stepik</p>
+      <p class="small" id="marks-status" role="status"></p>
+    </form>
+  </aside>
 </div>
 {% endblock %}
+{% block scripts %}<script src="/static/js/course.js"></script>{% endblock %}

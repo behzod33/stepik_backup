@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_teach.html" import item_actions %}
+{% block title %}Редактор: {{ course.title }}{% endblock %}
+{% block content %}
+{% set api = '/api/teach/courses/' ~ course.course_id %}
+<nav class="crumbs"><a href="/teach">Преподавание</a> / {{ course.title }}</nav>
+<div class="page-head"><h1>{{ course.title }}</h1><a class="btn" href="/course/{{ course.course_id }}">Открыть курс</a></div>
+<p id="teach-status" class="status-line" role="status"></p>
+<details class="task"><summary>Название и описание курса</summary>
+  <form class="form" data-api="{{ api }}" data-method="PUT">
+    <label>Название <input type="text" name="title" required maxlength="200" value="{{ course.title }}"></label>
+    <label>Краткое описание <textarea name="summary" rows="3" maxlength="100000">{{ course.course.summary or '' }}</textarea></label>
+    <button type="submit" class="btn btn-primary">Сохранить</button>
+  </form>
+</details>
+{% for section in syllabus.sections %}
+<section class="module">
+  <div class="module-head">
+    <form class="inline-form" data-api="{{ api }}/items/section/{{ section.section_id }}" data-method="PUT">
+      <span>{{ section.position }}</span>
+      <input type="text" name="title" required maxlength="200" value="{{ section.title }}" aria-label="Название модуля">
+      <button type="submit" class="btn">Переименовать</button>
+    </form>
+    {{ item_actions(course.course_id, 'section', section.section_id, section.title) }}
+  </div>
+  <ol class="lessons">
+  {% for lesson in section.lessons %}
+    <li>
+      <span class="lesson-number">{{ section.position }}.{{ loop.index }}</span>
+      <a href="/teach/{{ course.course_id }}/lesson/{{ lesson.lesson_id }}">{{ lesson.title }}</a>
+      <span class="lesson-meta">шагов: {{ lesson.steps|length }}</span>
+      {{ item_actions(course.course_id, 'lesson', lesson.lesson_id, lesson.title) }}
+    </li>
+  {% else %}<li class="muted">В модуле пока нет уроков</li>{% endfor %}
+  </ol>
+  <div class="add-lesson">
+    <form class="form" data-api="{{ api }}/sections/{{ section.section_id }}/lessons" data-method="POST">
+      <label>Новый урок <input type="text" name="title" required maxlength="200" placeholder="Название урока"></label>
+      <button type="submit" class="btn btn-primary">Создать</button>
+    </form>
+    <form class="form" data-import="{{ api }}/sections/{{ section.section_id }}/import">
+      <label>Урок из файла <input type="file" name="file" required accept=".md,.markdown,.txt,.html,.htm,.ipynb"></label>
+      <button type="submit" class="btn">Загрузить</button>
+    </form>
+    <form class="form" data-copy="{{ api }}/sections/{{ section.section_id }}/copy">
+      <label>Копия готового урока
+        <select name="lesson" required>
+          <option value="">Выберите урок</option>
+          {% for source in sources %}<optgroup label="{{ source.title }}">
+            {% for lesson in source.lessons if lesson.steps %}<option value="{{ source.course_id }}:{{ lesson.lesson_id }}">{{ lesson.title }}</option>{% endfor %}
+          </optgroup>{% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="btn">Скопировать</button>
+    </form>
+  </div>
+</section>
+{% endfor %}
+<form class="task form" data-api="{{ api }}/sections" data-method="POST">
+  <label>Новый модуль <input type="text" name="title" required maxlength="200" placeholder="Название модуля"></label>
+  <button type="submit" class="btn btn-primary">Добавить модуль</button>
+</form>
+<details class="task"><summary>Как подготовить файл урока</summary>
+  <ul>
+    <li><code>.md</code>, <code>.txt</code> и <code>.ipynb</code>: первый заголовок <code># …</code> станет названием урока, каждый <code>## …</code> начнёт новый шаг.</li>
+    <li><code>.html</code>: весь файл станет одним шагом. Скрипты и стили не сохраняются при показе.</li>
+    <li>Из <code>.ipynb</code> берутся текст и код. Код не запускается, результаты ячеек не переносятся.</li>
+    <li>Картинки с компьютера добавьте потом в редакторе шага.</li>
+    <li>Скопированный урок использует картинки и видео исходного курса, поэтому не удаляйте его папку.</li>
+  </ul>
+</details>
+{% endblock %}
+{% block scripts %}<script src="/static/js/teach.js"></script>{% endblock %}
