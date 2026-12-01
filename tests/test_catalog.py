@@ -15,7 +15,7 @@ from core.course_service import (
     check_remote_access,
     classify_access,
 )
-from exporters.catalog import build_catalog_rows, sort_rows, write_catalog
+from exporters.catalog import build_catalog_rows, refresh_catalog_locally, sort_rows, write_catalog
 from exporters.course_groups import split_by_group
 from tests.conftest import FakeStepik, run_backup
 
@@ -174,3 +174,20 @@ def test_catalog_files_show_groups(client: ApiClient, courses_dir: Path, tmp_pat
     assert '>Группа</th>' in page and '>Прохожу</td>' in page
     data = json.loads((tmp_path / 'catalog.json').read_text(encoding='utf-8'))
     assert data['courses'][0]['group'] == 'in_progress'
+
+
+def test_local_refresh_keeps_not_enrolled(
+    client: ApiClient, courses_dir: Path, tmp_path: Path, fake_stepik: FakeStepik
+) -> None:
+    """Локальное обновление каталога сохраняет пометку not_enrolled, а доступ считает заново."""
+    run_backup(client, courses_dir)
+    fake_stepik.data['user_courses'] = []
+    write_catalog(build_catalog_rows(client, 'all', courses_dir, tmp_path), tmp_path, 'group', False)
+    fake_stepik.data['lessons']['501']['steps'] = []
+    run_backup(client, courses_dir)
+
+    assert refresh_catalog_locally(tmp_path, courses_dir)
+
+    row = json.loads((tmp_path / 'catalog.json').read_text(encoding='utf-8'))['courses'][0]
+    assert (row['backup_status'], row['access_reason']) == ('outdated', 'not_enrolled')
+    assert row['access'] == ACCESS_PARTIAL

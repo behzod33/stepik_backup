@@ -33,6 +33,7 @@ SORT_KEYS = ('group', 'id', 'title', 'category', 'progress', 'access', 'size', '
 SUMMARY_MAX_LENGTH = 300
 ACCESS_ORDER = {'available': 0, 'partial': 1, 'unavailable': 2}
 UNKNOWN_ACCESS_ORDER = 9
+REASON_NOT_ENROLLED = 'not_enrolled'
 DATE_TIME_LENGTH = 16
 BYTES_PER_MB = 1024 * 1024
 CATALOG_JSON = 'catalog.json'
@@ -143,7 +144,7 @@ def build_not_enrolled_rows(rows: list[dict[str, Any]], courses_dir: Path, catal
         info = CourseInfo(course, 'enrolled', False, False, False)
         row = build_row(info, {}, {})
         apply_local_state(row, courses_dir, catalog_dir)
-        row['backup_status'], row['access_reason'] = 'outdated', 'not_enrolled'
+        _mark_not_enrolled(row)
         extra_rows.append(row)
     return extra_rows
 
@@ -196,7 +197,11 @@ def refresh_catalog_locally(catalog_dir: Path, courses_dir: Path) -> bool:
     for row in data['courses']:
         # в каталоге, созданном до появления групп, поля group нет
         row['group'] = get_course_group(row)
+        # без запросов к API запись на курс не проверить: пометка остаётся до следующей команды catalog
+        is_not_enrolled = row.get('access_reason') == REASON_NOT_ENROLLED
         apply_local_state(row, courses_dir, catalog_dir)
+        if is_not_enrolled:
+            _mark_not_enrolled(row)
     # каталог прежнего формата (до ТЗ) хранил sort списком — тогда сортировка по умолчанию
     raw_sort = data.get('sort')
     sort: dict[str, Any] = raw_sort if isinstance(raw_sort, dict) else {}
@@ -236,6 +241,11 @@ def to_plain_text(value: Any) -> str:
     if len(text) <= SUMMARY_MAX_LENGTH:
         return text
     return text[: SUMMARY_MAX_LENGTH - 1].rstrip() + '…'
+
+
+def _mark_not_enrolled(row: dict[str, Any]) -> None:
+    row['backup_status'] = 'outdated'
+    row['access_reason'] = REASON_NOT_ENROLLED
 
 
 def _count_closed_lessons(course_dir: Path) -> int:
