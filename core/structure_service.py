@@ -46,7 +46,9 @@ def fetch_structure(client: ApiClient, course: dict[str, Any]) -> CourseStructur
     """Модули, юниты и уроки курса в порядке курса (батчами по 100 ID)."""
     sections = client.get_by_ids('sections', course.get('sections') or [])
     sections.sort(key=lambda section: (section.get('position') or 0, section.get('id') or 0))
-    unit_ids = [unit_id for section in sections for unit_id in section.get('units') or []]
+    unit_ids: list[int] = []
+    for section in sections:
+        unit_ids.extend(section.get('units') or [])
     units = {unit['id']: unit for unit in client.get_by_ids('units', unit_ids)}
     check_units_unique_lessons(list(units.values()))
     lesson_ids = [unit.get('lesson') for unit in units.values() if unit.get('lesson')]

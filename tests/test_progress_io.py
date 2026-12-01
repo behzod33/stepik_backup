@@ -58,6 +58,7 @@ def read_note(db_path: Path) -> str:
 
 
 def test_export_then_import_into_empty_db_gives_same_data(tmp_path: Path) -> None:
+    """Экспорт и импорт в пустую базу дают те же данные."""
     source = tmp_path / 'source.db'
     target = tmp_path / 'target.db'
     fill_database(source)
@@ -70,6 +71,7 @@ def test_export_then_import_into_empty_db_gives_same_data(tmp_path: Path) -> Non
 
 
 def test_export_has_format_and_all_progress_tables(tmp_path: Path) -> None:
+    """В экспорте есть номер формата и все таблицы прогресса."""
     fill_database(tmp_path / 'learning.db')
 
     exported = export_progress(tmp_path / 'learning.db')
@@ -80,6 +82,7 @@ def test_export_has_format_and_all_progress_tables(tmp_path: Path) -> None:
 
 
 def test_import_replaces_record_only_when_newer(tmp_path: Path) -> None:
+    """Импорт заменяет запись, только если она новее."""
     db_path = tmp_path / 'learning.db'
     import_progress(db_path, build_export('исходная', OLD_TIME))
 
@@ -92,6 +95,7 @@ def test_import_replaces_record_only_when_newer(tmp_path: Path) -> None:
 
 
 def test_import_keeps_records_missing_in_file(tmp_path: Path) -> None:
+    """Записи, которых нет в файле, остаются в базе."""
     db_path = tmp_path / 'learning.db'
     fill_database(db_path)
 
@@ -102,11 +106,13 @@ def test_import_keeps_records_missing_in_file(tmp_path: Path) -> None:
 
 
 def test_import_rejects_unknown_format(tmp_path: Path) -> None:
+    """Файл неизвестного формата отклоняется."""
     with pytest.raises(ValueError, match='формат'):
         import_progress(tmp_path / 'learning.db', {'format': 'other', 'tables': {}})
 
 
 def test_backup_rotation_keeps_last_copies(tmp_path: Path) -> None:
+    """Ротация оставляет только последние копии базы."""
     db_path = tmp_path / 'learning.db'
     fill_database(db_path)
     backups_dir = tmp_path / 'backups'
@@ -127,10 +133,12 @@ def test_backup_rotation_keeps_last_copies(tmp_path: Path) -> None:
 
 
 def test_backup_of_missing_database_returns_none(tmp_path: Path) -> None:
+    """Если базы нет, копия не создаётся."""
     assert backup_database(tmp_path / 'absent.db', tmp_path / 'backups', keep=3) is None
 
 
 def test_open_db_uses_wal_and_schema_version(tmp_path: Path) -> None:
+    """База открывается в режиме WAL с текущей версией схемы."""
     with closing(open_db(tmp_path / 'learning.db')) as connection:
         journal_mode = connection.execute('PRAGMA journal_mode').fetchone()[0]
         version = connection.execute('PRAGMA user_version').fetchone()[0]
@@ -140,6 +148,7 @@ def test_open_db_uses_wal_and_schema_version(tmp_path: Path) -> None:
 
 
 def test_old_schema_is_migrated_without_losing_data(tmp_path: Path) -> None:
+    """Старая схема обновляется без потери данных."""
     db_path = tmp_path / 'learning.db'
     with closing(sqlite3.connect(db_path)) as connection, connection:
         for statement in OLD_SCHEMA:
@@ -157,6 +166,7 @@ def test_old_schema_is_migrated_without_losing_data(tmp_path: Path) -> None:
 
 
 def test_search_index_is_rebuilt_only_when_manifest_changes(tmp_path: Path) -> None:
+    """Индекс перестраивается только при изменении манифеста."""
     courses_dir = archive.build_archive(tmp_path)
     db_path = tmp_path / 'learning.db'
 

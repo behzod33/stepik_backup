@@ -121,7 +121,9 @@ def _build_course_info(
 
 def _fetch_lessons_with_steps(client: ApiClient, course: dict[str, Any]) -> list[dict[str, Any]]:
     sections = client.get_by_ids('sections', course.get('sections') or [])
-    unit_ids = [unit_id for section in sections for unit_id in section.get('units') or []]
+    unit_ids: list[int] = []
+    for section in sections:
+        unit_ids.extend(section.get('units') or [])
     units = client.get_by_ids('units', unit_ids)
     lessons = client.get_by_ids('lessons', [unit.get('lesson') for unit in units if unit.get('lesson')])
     return [lesson for lesson in lessons if lesson.get('steps')]

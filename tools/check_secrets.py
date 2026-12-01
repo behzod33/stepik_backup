@@ -77,7 +77,8 @@ def check_path(path: str, prefixes: list[str], token_file: str) -> str | None:
     is_in_data_dir = any(path == prefix or path.startswith(f'{prefix}/') for prefix in prefixes)
     if is_in_data_dir:
         return 'материалы курсов и локальное состояние не хранятся в Git'
-    if PurePosixPath(path).name in CATALOG_FILES or path == token_file or path.startswith('.env.'):
+    is_catalog_or_env = PurePosixPath(path).name in CATALOG_FILES or path.startswith('.env.')
+    if is_catalog_or_env or path == token_file:
         is_example = path == '.env.example'
         return None if is_example else 'секреты и каталог курсов не хранятся в Git'
     if PurePosixPath(path).suffix.lower() in MEDIA_EXTENSIONS:

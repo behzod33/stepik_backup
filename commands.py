@@ -6,6 +6,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import uvicorn
+
 import config
 from api_client import ApiClient, ApiError
 from auth import login, make_token_source
@@ -35,6 +37,8 @@ from exporters.course_groups import GROUP_TITLES, split_by_group
 from reports import add_course_result, add_error, finish_report, new_run_report, print_backup_summary, print_course_line
 from storage.manifest import count_file_statuses, load_manifest, save_manifest
 from utils import make_stamp, read_json, say
+from web.app import create_app
+from web.db import backup_database
 
 logger = logging.getLogger(__name__)
 
@@ -291,7 +295,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if args.rebuild_manifest:
             _rebuild_with_backup(course_dir, course_id)
         result = verify_course(course_dir)
-        if client is not None and (result['missing'] or result['corrupted'] or result['partial']):
+        has_problems = bool(result['missing'] or result['corrupted'] or result['partial'])
+        if client is not None and has_problems:
             summary = fix_course(client, course_dir)
             say(f'{course_dir.name}: перезагружено {summary.downloaded}, ошибок {summary.errors}')
             result = verify_course(course_dir)
@@ -309,11 +314,6 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     """Локальный сайт: копия learning.db, запуск uvicorn."""
-    import uvicorn  # noqa: PLC0415 - uvicorn нужен только этой команде, импорт откладывается
-
-    from web.app import create_app  # noqa: PLC0415 - сайт загружается только командой serve
-    from web.db import backup_database  # noqa: PLC0415 - см. выше
-
     copy = backup_database(config.DATA_DIR / 'learning.db', config.BACKUPS_DIR, config.DB_BACKUPS_KEEP)
     if copy:
         say(f'Копия базы сайта: {copy.name}')
@@ -326,6 +326,20 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def find_local_course_dirs(course_ids: list[int] | None) -> list[Path]:
+    """Папки загруженных курсов (все или с указанными ID)."""
+    if not config.COURSES_DIR.is_dir():
+        return []
+    result = []
+    for path in sorted(config.COURSES_DIR.iterdir()):
+        id_text = path.name.split('_', 1)[0]
+        is_course = path.is_dir() and '.bak' not in path.name and id_text.isdigit()
+        is_selected = is_course and (not course_ids or int(id_text) in course_ids)
+        if is_selected:
+            result.append(path)
+    return result
+
+
 def _rebuild_with_backup(course_dir: Path, course_id: int) -> None:
     manifest_path = course_dir / 'manifest.json'
     if manifest_path.is_file():
@@ -336,18 +350,6 @@ def _rebuild_with_backup(course_dir: Path, course_id: int) -> None:
         f'{course_dir.name}: манифест восстановлен по файлам ({len(rebuilt["files"])} медиафайлов, '
         f'{len(rebuilt["steps"])} шагов)'
     )
-
-
-def find_local_course_dirs(course_ids: list[int] | None) -> list[Path]:
-    """Папки загруженных курсов (все или с указанными ID)."""
-    if not config.COURSES_DIR.is_dir():
-        return []
-    result = []
-    for path in sorted(config.COURSES_DIR.iterdir()):
-        is_course = path.is_dir() and '.bak' not in path.name and path.name.split('_', 1)[0].isdigit()
-        if is_course and (not course_ids or int(path.name.split('_', 1)[0]) in course_ids):
-            result.append(path)
-    return result
 
 
 def _catalog_and_data_paths() -> list[Path]:

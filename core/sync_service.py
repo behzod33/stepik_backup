@@ -112,9 +112,11 @@ def classify_steps(plan: CoursePlan, options: BackupOptions) -> dict[int, str]:
         previous = plan.manifest['steps'].get(str(step_id))
         json_file = (previous or {}).get('json_file')
         is_json_missing = not json_file or not (plan.course_dir / str(json_file)).is_file()
+        is_date_changed = (previous or {}).get('update_date') != step.get('update_date')
+        is_outdated = options.is_forced or is_json_missing or is_date_changed
         if previous is None:
             changes[step_id] = STEP_ADDED
-        elif options.is_forced or is_json_missing or previous.get('update_date') != step.get('update_date'):
+        elif is_outdated:
             changes[step_id] = STEP_UPDATED
         else:
             changes[step_id] = STEP_UNCHANGED
@@ -183,7 +185,8 @@ def _decide(plan: CoursePlan, task: MediaTask, options: BackupOptions) -> MediaA
     if action == MediaAction.SKIP_UNAVAILABLE and options.retry_unavailable:
         return MediaAction.DOWNLOAD
     is_step_changed = any(plan.step_changes.get(step_id) == STEP_UPDATED for step_id in task.step_ids)
-    if action == MediaAction.SKIP and record is not None and is_step_changed:
+    should_check_remote = action == MediaAction.SKIP and record is not None and is_step_changed
+    if should_check_remote:
         return MediaAction.CHECK_REMOTE
     return action
 
@@ -253,10 +256,13 @@ def _download_media(client: ApiClient, plan: CoursePlan, options: BackupOptions)
 
 def _mark_current_videos(plan: CoursePlan) -> None:
     # «текущим» считается только видео выбранного качества (раздел 6.2)
-    chosen = {task.relative_path for task in plan.tasks if task.kind == 'video'}
-    chosen_steps = {step_id for task in plan.tasks if task.kind == 'video' for step_id in task.step_ids}
+    chosen = {task.relative_path for task in plan.tasks if task.kind == KIND_VIDEO}
+    chosen_steps: set[int] = set()
+    for task in plan.tasks:
+        if task.kind == KIND_VIDEO:
+            chosen_steps.update(task.step_ids)
     for relative_path, record in plan.manifest['files'].items():
-        is_video_of_chosen_step = record.get('kind') == 'video' and set(record.get('step_ids', [])) & chosen_steps
+        is_video_of_chosen_step = record.get('kind') == KIND_VIDEO and set(record.get('step_ids', [])) & chosen_steps
         if is_video_of_chosen_step:
             record['is_current'] = relative_path in chosen
 
@@ -337,13 +343,14 @@ def _readme_summary(client: ApiClient, plan: CoursePlan) -> dict[str, Any]:
     except ApiError:
         authors = {}
     files = plan.manifest['files'].values()
+    videos = [record for record in files if record.get('kind') == KIND_VIDEO]
     return {
         'course': plan.course,
         'authors': list(authors.values()),
         'n_sections': len(plan.structure.sections),
         'n_lessons': len(plan.structure.lessons),
         'n_steps': len(plan.steps),
-        'n_videos': sum(1 for record in files if record.get('kind') == 'video' and record.get('is_current')),
+        'n_videos': sum(1 for record in videos if record.get('is_current')),
         'size_mb': round(sum(int(record.get('size') or 0) for record in files) / BYTES_PER_MB, 1),
         'missing_lesson_ids': plan.structure.missing_lesson_ids,
     }

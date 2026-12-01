@@ -4,9 +4,10 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
+import requests
 
 import auth
 import config
@@ -27,6 +28,11 @@ class TokenEndpoint:
         return self.responses.pop(0)
 
 
+def as_session(endpoint: TokenEndpoint) -> requests.Session:
+    """Замена с типом настоящей сессии: auth вызывает у неё только post."""
+    return cast(requests.Session, endpoint)
+
+
 @pytest.fixture(autouse=True)
 def oauth_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Синтетические client id/secret и отсутствие старого файла токенов."""
@@ -39,7 +45,7 @@ def test_detect_grant_invalid_grant_means_authorization_code() -> None:
     """invalid_grant на пробный код — Authorization Code Flow."""
     endpoint = TokenEndpoint([FakeResponse(400, {'error': 'invalid_grant'})])
 
-    grant = auth.detect_grant(endpoint)  # type: ignore[arg-type]  # синтетическая сессия
+    grant = auth.detect_grant(as_session(endpoint))
 
     assert grant == auth.GRANT_AUTHORIZATION_CODE
     assert endpoint.requests[0]['code'] == auth.PROBE_CODE
@@ -49,7 +55,7 @@ def test_detect_grant_unauthorized_client_means_client_credentials() -> None:
     """unauthorized_client — Client Credentials."""
     endpoint = TokenEndpoint([FakeResponse(401, {'error': 'unauthorized_client'})])
 
-    assert auth.detect_grant(endpoint) == auth.GRANT_CLIENT_CREDENTIALS  # type: ignore[arg-type]  # синтетическая сессия
+    assert auth.detect_grant(as_session(endpoint)) == auth.GRANT_CLIENT_CREDENTIALS
 
 
 def test_detect_grant_other_answer_is_error() -> None:
@@ -57,7 +63,7 @@ def test_detect_grant_other_answer_is_error() -> None:
     endpoint = TokenEndpoint([FakeResponse(500, {'error': 'server_error'})])
 
     with pytest.raises(auth.AuthError):
-        auth.detect_grant(endpoint)  # type: ignore[arg-type]  # синтетическая сессия
+        auth.detect_grant(as_session(endpoint))
 
 
 def test_callback_with_wrong_state_is_rejected() -> None:
@@ -71,7 +77,7 @@ def test_login_client_credentials_saves_token_with_expires_at(tmp_path: Path) ->
     endpoint = TokenEndpoint([FakeResponse(200, {'access_token': 'AT', 'expires_in': 100})])
     token_file = tmp_path / 'token.json'
 
-    token = auth.login(token_file, 'client-credentials', endpoint)  # type: ignore[arg-type]  # синтетическая сессия
+    token = auth.login(token_file, 'client-credentials', as_session(endpoint))
 
     assert auth.load_token(token_file) == token
     assert token['grant_type'] == auth.GRANT_CLIENT_CREDENTIALS
@@ -91,7 +97,7 @@ def test_refresh_authorization_code_uses_refresh_token() -> None:
     endpoint = TokenEndpoint([FakeResponse(200, {'access_token': 'NEW', 'expires_in': 100})])
     token = {'access_token': 'OLD', 'refresh_token': 'RT', 'grant_type': auth.GRANT_AUTHORIZATION_CODE}
 
-    new_token = auth.refresh(token, endpoint)  # type: ignore[arg-type]  # синтетическая сессия
+    new_token = auth.refresh(token, as_session(endpoint))
 
     assert endpoint.requests[0] == {'grant_type': 'refresh_token', 'refresh_token': 'RT'}
     assert new_token['access_token'] == 'NEW' and new_token['refresh_token'] == 'RT'
@@ -102,7 +108,7 @@ def test_refresh_client_credentials_requests_new_token() -> None:
     endpoint = TokenEndpoint([FakeResponse(200, {'access_token': 'CC2', 'expires_in': 100})])
     token = {'access_token': 'OLD', 'grant_type': auth.GRANT_CLIENT_CREDENTIALS}
 
-    assert auth.refresh(token, endpoint)['access_token'] == 'CC2'  # type: ignore[arg-type]  # синтетическая сессия
+    assert auth.refresh(token, as_session(endpoint))['access_token'] == 'CC2'
     assert endpoint.requests[0] == {'grant_type': 'client_credentials'}
 
 
@@ -111,7 +117,7 @@ def test_token_source_refreshes_expired_token(tmp_path: Path) -> None:
     token_file = tmp_path / 'token.json'
     auth.save_token(token_file, {'access_token': 'OLD', 'grant_type': auth.GRANT_CLIENT_CREDENTIALS, 'expires_at': 0})
     endpoint = TokenEndpoint([FakeResponse(200, {'access_token': 'FRESH', 'expires_in': 3600})])
-    source = auth.make_token_source(token_file, endpoint)  # type: ignore[arg-type]  # синтетическая сессия
+    source = auth.make_token_source(token_file, as_session(endpoint))
 
     assert source(False) == 'FRESH'
     assert (auth.load_token(token_file) or {})['access_token'] == 'FRESH'

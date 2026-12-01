@@ -5,6 +5,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import StrEnum
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -174,7 +175,7 @@ def download_file(client: ApiClient, task: MediaTask, course_dir: Path) -> FileR
 
 def _read_expected_size(response: Any, offset: int, task: MediaTask) -> tuple[int | None, bool]:
     # ответ 200 на запрос с Range значит, что сервер не умеет докачку — загружаем заново
-    is_append = response.status_code == 206 and offset > 0
+    is_append = response.status_code == HTTPStatus.PARTIAL_CONTENT and offset > 0
     if is_append:
         total = response.headers.get('Content-Range', '').rsplit('/', 1)[-1]
         expected = int(total) if total.isdigit() else None

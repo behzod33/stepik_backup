@@ -34,7 +34,6 @@ EXIT_AUTH = 3
 EXIT_INTERRUPTED = 130
 FORMATS = ('json', 'markdown', 'both')
 GRANT_CHOICES = ('authorization-code', 'client-credentials')
-BACKUP_COMMANDS = ('backup', 'backup-all', 'sync')
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -64,6 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument('--course-id', type=int, action='append')
     sync.add_argument('--show-output', action='store_true', help='Показывать вывод и без терминала')
     add_download_options(sync)
+    add_local_commands(commands)
+    return parser
+
+
+def add_local_commands(commands: 'argparse._SubParsersAction[argparse.ArgumentParser]') -> None:
+    """Команды проверки копий, сайта и прогресса."""
     status = commands.add_parser('status', help='Статус локальных копий')
     status.add_argument('--course-id', type=int, action='append')
     verify = commands.add_parser('verify', help='Проверка целостности')
@@ -79,7 +84,6 @@ def build_parser() -> argparse.ArgumentParser:
     push.add_argument('--course-id', type=int, action='append')
     push.add_argument('--dry-run', action='store_true', help='Только показать, что будет отправлено')
     commands.add_parser('import-progress', help='Импорт прогресса').add_argument('file')
-    return parser
 
 
 def add_download_options(parser: argparse.ArgumentParser) -> None:

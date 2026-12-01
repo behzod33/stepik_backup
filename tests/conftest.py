@@ -106,11 +106,12 @@ class FakeStepik:
 
     def media_downloads(self) -> list[dict[str, Any]]:
         """GET-запросы к файлам, кроме проб размера Range: bytes=0-0."""
-        return [
-            call
-            for call in self.session.calls
-            if call['method'] == 'GET' and call['url'] in self.files and call['headers'].get('Range') != 'bytes=0-0'
-        ]
+        downloads = []
+        for call in self.media_requests():
+            is_size_probe = call['headers'].get('Range') == 'bytes=0-0'
+            if call['method'] == 'GET' and not is_size_probe:
+                downloads.append(call)
+        return downloads
 
     def media_requests(self) -> list[dict[str, Any]]:
         """Любые запросы к файлам (включая HEAD и пробы размера)."""

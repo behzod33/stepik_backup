@@ -6,6 +6,7 @@ import threading
 import time
 import webbrowser
 from collections.abc import Callable
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,8 @@ PROBE_CODE = 'invalid-probe-code'
 EXPIRY_MARGIN_SECONDS = 60
 CALLBACK_TIMEOUT_SECONDS = 300
 DEFAULT_EXPIRES_IN = 36000
+DEFAULT_CALLBACK_HOST = '127.0.0.1'
+DEFAULT_CALLBACK_PORT = 80
 TOKEN_FILE_MODE = 0o600
 
 TokenSource = Callable[[bool], str]
@@ -72,7 +75,7 @@ def login(token_file: Path, grant_choice: str | None, session: requests.Session 
 def request_token(session: requests.Session, data: dict[str, str]) -> dict[str, Any]:
     """Запрашивает токен и приводит ответ к формату файла токенов (раздел 3.5)."""
     response = _post_token(session, data)
-    if response.status_code != 200:
+    if response.status_code != HTTPStatus.OK:
         error = _read_error(response)
         raise AuthError(f'Сервер авторизации ответил HTTP {response.status_code}, error={error or "—"}')
     payload = response.json()
@@ -95,7 +98,8 @@ def run_authorization_code_flow() -> str:
         raise AuthError('Нужен вход в браузере, а программа запущена без терминала. Выполните: python main.py auth')
     redirect = urlparse(config.STEPIK_REDIRECT_URI)
     state = secrets.token_urlsafe(32)
-    server = _CallbackServer((redirect.hostname or '127.0.0.1', redirect.port or 80), redirect.path or '/')
+    address = (redirect.hostname or DEFAULT_CALLBACK_HOST, redirect.port or DEFAULT_CALLBACK_PORT)
+    server = _CallbackServer(address, redirect.path or '/')
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = build_authorize_url(state)
@@ -252,11 +256,11 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         """Принимает code и state, отвечает страницей «можно закрыть окно»."""
         parsed = urlparse(self.path)
         if parsed.path != self.server.callback_path:
-            self.send_response(404)
+            self.send_response(HTTPStatus.NOT_FOUND)
             self.end_headers()
             return
         self.server.callback_params = {key: values[0] for key, values in parse_qs(parsed.query).items()}
-        self.send_response(200)
+        self.send_response(HTTPStatus.OK)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.end_headers()
         self.wfile.write('<h3>Авторизация завершена, окно можно закрыть.</h3>'.encode())

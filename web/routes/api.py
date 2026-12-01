@@ -61,11 +61,11 @@ def get_step(step_id: int, paths: PathsDep, connection: ConnectionDep) -> StepOu
 def search(
     paths: PathsDep,
     connection: ConnectionDep,
-    q: Annotated[str, Query(max_length=MAX_QUERY_LENGTH)] = '',
+    query: Annotated[str, Query(alias='q', max_length=MAX_QUERY_LENGTH)] = '',
     limit: Annotated[int, Query(ge=1, le=MAX_SEARCH_LIMIT)] = DEFAULT_SEARCH_LIMIT,
 ) -> list[SearchHitOut]:
     """Полнотекстовый поиск по шагам всех курсов."""
-    return build_search_hits(connection, paths.courses_dir, q, limit)
+    return build_search_hits(connection, paths.courses_dir, query, limit)
 
 
 @router.get('/progress/{course_id}')

@@ -171,10 +171,9 @@ def write_bytes_atomic(path: Path, data: bytes) -> None:
             file.flush()
             os.fsync(file.fileno())
         replace_file(temp_path, path)
-    except BaseException:
-        # временный файл не нужен, если замена не состоялась; целевой файл не тронут
+    finally:
+        # после замены временного файла уже нет; если она не состоялась, он не нужен, целевой файл не тронут
         temp_path.unlink(missing_ok=True)
-        raise
 
 
 def write_text_atomic(path: Path, text: str) -> None:

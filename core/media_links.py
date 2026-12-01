@@ -1,5 +1,6 @@
 """Какие медиафайлы есть у шага: ссылки в тексте, видео, превью, субтитры; имена файлов (разделы 5.2, 6.1, 6.2 ТЗ)."""
 
+import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
@@ -27,6 +28,9 @@ STREAM_EXTENSIONS = frozenset(['m3u8', 'mpd'])
 SUBTITLE_EXTENSIONS = frozenset(['srt', 'vtt'])
 STEPIK_ATTACHMENT_PATH = '/media/attachments/'
 MAX_EXTENSION_LENGTH = 10
+GITHUB_HOST = 'github.com'
+# путь файла на GitHub: /<owner>/<repo>/blob/<ref>/<path>
+GITHUB_FILE_PATH = re.compile(r'^/([^/]*)/([^/]*)/blob/([^/]*)(?:/(.*))?$', re.DOTALL)
 
 
 @dataclass
@@ -80,12 +84,11 @@ def is_file_link(url: str, base_url: str, extensions: frozenset[str]) -> bool:
 def to_direct_url(url: str) -> str:
     """github.com/<owner>/<repo>/blob/<ref>/<path> → raw.githubusercontent.com/...; остальные URL без изменений."""
     parsed = urlparse(url)
-    parts = parsed.path.split('/')
-    is_github_blob = parsed.hostname == 'github.com' and len(parts) > 4 and parts[3] == 'blob'
-    if not is_github_blob:
+    match = GITHUB_FILE_PATH.match(parsed.path)
+    if parsed.hostname != GITHUB_HOST or match is None:
         return url
-    owner, repo, ref, path = parts[1], parts[2], parts[4], '/'.join(parts[5:])
-    return f'https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}'
+    owner_and_repo = f'{match.group(1)}/{match.group(2)}'
+    return f'https://raw.githubusercontent.com/{owner_and_repo}/{match.group(3)}/{match.group(4) or ""}'
 
 
 def select_video(video: dict[str, Any], quality: str) -> tuple[str, int] | None:

@@ -133,11 +133,11 @@ def search_page(
     request: Request,
     paths: PathsDep,
     connection: ConnectionDep,
-    q: Annotated[str, Query(max_length=MAX_QUERY_LENGTH)] = '',
+    query: Annotated[str, Query(alias='q', max_length=MAX_QUERY_LENGTH)] = '',
 ) -> Response:
     """Результаты полнотекстового поиска с фрагментом текста и ссылкой на шаг."""
-    hits = build_search_hits(connection, paths.courses_dir, q, SEARCH_PAGE_LIMIT) if q.strip() else []
-    context = {'q': q, 'hits': hits, 'limit': SEARCH_PAGE_LIMIT}
+    hits = build_search_hits(connection, paths.courses_dir, query, SEARCH_PAGE_LIMIT) if query.strip() else []
+    context = {'q': query, 'hits': hits, 'limit': SEARCH_PAGE_LIMIT}
     return TEMPLATES.TemplateResponse(request, 'search.html', context)
 
 

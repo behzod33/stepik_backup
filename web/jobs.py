@@ -87,11 +87,15 @@ def _read_output(state: JobState, process: subprocess.Popen[str]) -> None:
     if process.stdout is not None:
         with process.stdout:
             for line in process.stdout:
-                masked_line = mask_secrets(line.rstrip('\r\n'), [state.secret])
-                with state.lock:
-                    state.lines.append(masked_line)
+                _add_line(state, line)
     exit_code = process.wait()
     with state.lock:
         state.exit_code = exit_code
         state.is_running = False
     logger.info('Страница «Команды»: «%s» завершено, код %s', state.title, exit_code)
+
+
+def _add_line(state: JobState, line: str) -> None:
+    masked_line = mask_secrets(line.rstrip('\r\n'), [state.secret])
+    with state.lock:
+        state.lines.append(masked_line)

@@ -84,7 +84,8 @@ def find_course_dirs(courses_dir: Path) -> list[Path]:
     for path in sorted(courses_dir.iterdir()):
         is_course_name = COURSE_DIR_PATTERN.match(path.name) is not None and not path.name.endswith(BACKUP_SUFFIX)
         has_files = (path / COURSE_FILE).is_file() and (path / SYLLABUS_FILE).is_file()
-        if path.is_dir() and is_course_name and has_files:
+        is_course_dir = path.is_dir() and is_course_name and has_files
+        if is_course_dir:
             course_dirs.append(path)
     return course_dirs
 
@@ -139,10 +140,9 @@ def list_course_steps(course: CourseArchive) -> list[StepEntry]:
 def find_step(courses_dir: Path, step_id: int) -> tuple[CourseArchive, LessonEntry, StepEntry] | None:
     """Курс, урок и шаг по ID шага; None — если шага нет в архиве."""
     for course in list_courses(courses_dir):
-        for lesson in course.lessons:
-            for step in lesson['steps']:
-                if step['step_id'] == step_id:
-                    return course, lesson, step
+        location = _find_step_in_course(course, step_id)
+        if location is not None:
+            return course, *location
     return None
 
 
@@ -213,6 +213,15 @@ def get_cover_url(course: CourseArchive) -> str | None:
         is_cover = record.get('kind') == 'image' and record.get('normalized_url') == normalized_cover
         if is_cover:
             return build_media_path(course.course_id, relative_path)
+    return None
+
+
+def _find_step_in_course(course: CourseArchive, step_id: int) -> tuple[LessonEntry, StepEntry] | None:
+    """Урок и шаг курса по ID шага; None — если шага в курсе нет."""
+    for lesson in course.lessons:
+        for step in lesson['steps']:
+            if step['step_id'] == step_id:
+                return lesson, step
     return None
 
 

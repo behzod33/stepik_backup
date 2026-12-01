@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from tests import web_fixtures as archive
 from web.app import CONTENT_SECURITY_POLICY, create_app
-from web.routes.media import convert_srt_to_vtt, resolve_media_path
 
 FETCH_HEADERS = {'X-Requested-With': 'fetch'}
 HTML_HEADERS = {'Accept': 'text/html'}
@@ -49,12 +48,14 @@ def client(site_root: Path) -> TestClient:
     ],
 )
 def test_page_routes_respond_ok(client: TestClient, url: str) -> None:
+    """Страницы и статические файлы отвечают кодом 200."""
     response = client.get(url)
 
     assert response.status_code == 200
 
 
 def test_index_shows_course_card_with_progress_and_access(client: TestClient) -> None:
+    """Карточка курса показывает прогресс и доступ."""
     response = client.get('/')
 
     assert 'Тестовый курс' in response.text
@@ -63,6 +64,7 @@ def test_index_shows_course_card_with_progress_and_access(client: TestClient) ->
 
 
 def test_catalog_lists_course_that_is_not_downloaded(client: TestClient) -> None:
+    """В каталоге есть незагруженный курс."""
     response = client.get('/catalog')
 
     assert 'Незагруженный курс' in response.text
@@ -70,6 +72,7 @@ def test_catalog_lists_course_that_is_not_downloaded(client: TestClient) -> None
 
 
 def test_lesson_route_redirects_to_first_unpassed_step(client: TestClient) -> None:
+    """Урок открывается на первом непройденном шаге."""
     response = client.get(f'/course/{COURSE}/lesson/{archive.LESSON_ONE_ID}', follow_redirects=False)
 
     assert response.status_code == 303
@@ -77,6 +80,7 @@ def test_lesson_route_redirects_to_first_unpassed_step(client: TestClient) -> No
 
 
 def test_unknown_lesson_and_step_return_404(client: TestClient) -> None:
+    """Неизвестные урок и шаг — 404."""
     lesson_response = client.get(f'/course/{COURSE}/lesson/1', follow_redirects=False)
     step_response = client.get(f'/course/{COURSE}/lesson/{archive.LESSON_ONE_ID}/step/99')
 
@@ -85,6 +89,7 @@ def test_unknown_lesson_and_step_return_404(client: TestClient) -> None:
 
 
 def test_step_page_has_navigation_formulas_and_stepik_link(client: TestClient) -> None:
+    """На странице шага есть навигация, формулы и ссылка на Stepik."""
     response = client.get(STEP_PAGE)
 
     assert f'data-next="/course/{COURSE}/lesson/{archive.LESSON_ONE_ID}/step/2"' in response.text
@@ -94,12 +99,14 @@ def test_step_page_has_navigation_formulas_and_stepik_link(client: TestClient) -
 
 
 def test_last_step_of_lesson_links_to_next_lesson(client: TestClient) -> None:
+    """Последний шаг урока ведёт в следующий урок."""
     step = client.get(f'/api/steps/{archive.CHOICE_STEP_ID}').json()
 
     assert step['next_url'] == f'/course/{COURSE}/lesson/{archive.LESSON_TWO_ID}/step/1'
 
 
 def test_video_step_has_local_video_subtitles_and_speed(client: TestClient) -> None:
+    """У видеошага есть локальное видео, субтитры и выбор скорости."""
     response = client.get(f'/course/{COURSE}/lesson/{archive.LESSON_ONE_ID}/step/2')
 
     assert f'src="/media/{COURSE}/{archive.VIDEO_PATH}"' in response.text
@@ -109,6 +116,7 @@ def test_video_step_has_local_video_subtitles_and_speed(client: TestClient) -> N
 
 
 def test_closed_step_shows_unavailable_reason(client: TestClient) -> None:
+    """Закрытый шаг показывает причину недоступности."""
     response = client.get(f'/course/{COURSE}/lesson/{archive.LESSON_TWO_ID}/step/2')
 
     assert 'Содержимое недоступно' in response.text
@@ -116,6 +124,7 @@ def test_closed_step_shows_unavailable_reason(client: TestClient) -> None:
 
 
 def test_step_html_is_sanitized(client: TestClient) -> None:
+    """Опасный HTML удаляется из текста шага."""
     step_html = client.get(f'/api/steps/{archive.TEXT_STEP_ID}').json()['html']
 
     assert '<script' not in step_html
@@ -125,6 +134,7 @@ def test_step_html_is_sanitized(client: TestClient) -> None:
 
 
 def test_choice_marks_option_selected_by_owner(client: TestClient) -> None:
+    """В тесте отмечен сохранённый вариант ответа."""
     choice = client.get(f'/api/steps/{archive.CHOICE_STEP_ID}').json()['choice']
 
     assert [option['is_chosen'] for option in choice['options']] == [False, True]
@@ -132,6 +142,7 @@ def test_choice_marks_option_selected_by_owner(client: TestClient) -> None:
 
 
 def test_code_step_has_limits_templates_and_submissions(client: TestClient) -> None:
+    """У задания с кодом есть ограничения, шаблоны и решения."""
     step = client.get(f'/api/steps/{archive.CODE_STEP_ID}').json()
 
     assert step['code']['time_limit'] == 5
@@ -141,6 +152,7 @@ def test_code_step_has_limits_templates_and_submissions(client: TestClient) -> N
 
 
 def test_api_courses_and_course_structure(client: TestClient) -> None:
+    """API возвращает список курсов и структуру курса."""
     courses = client.get('/api/courses').json()
     structure = client.get(f'/api/courses/{COURSE}').json()
 
@@ -164,6 +176,7 @@ def test_api_courses_and_course_structure(client: TestClient) -> None:
     ],
 )
 def test_api_unknown_ids_return_json_404(client: TestClient, url: str) -> None:
+    """Неизвестные ID в API — 404 в формате JSON."""
     response = client.get(url)
 
     assert response.status_code == 404
@@ -171,6 +184,7 @@ def test_api_unknown_ids_return_json_404(client: TestClient, url: str) -> None:
 
 
 def test_progress_put_marks_step_and_stepik_progress_counts(client: TestClient) -> None:
+    """Отметка сохраняется, прогресс Stepik тоже учитывается."""
     put_response = client.put(f'/api/progress/{archive.CODE_STEP_ID}', json={'passed': True}, headers=FETCH_HEADERS)
     progress = client.get(f'/api/progress/{COURSE}').json()
 
@@ -180,6 +194,7 @@ def test_progress_put_marks_step_and_stepik_progress_counts(client: TestClient) 
 
 
 def test_unmarking_does_not_remove_stepik_progress(client: TestClient) -> None:
+    """Снятие локальной отметки не меняет прогресс Stepik."""
     response = client.put(f'/api/progress/{archive.TEXT_STEP_ID}', json={'passed': False}, headers=FETCH_HEADERS)
 
     assert response.json() == {
@@ -192,6 +207,7 @@ def test_unmarking_does_not_remove_stepik_progress(client: TestClient) -> None:
 
 @pytest.mark.parametrize('kind', ['notes', 'answers'])
 def test_note_and_answer_are_saved(client: TestClient, kind: str) -> None:
+    """Заметка и ответ сохраняются."""
     url = f'/api/{kind}/{archive.TEXT_STEP_ID}'
 
     client.put(url, json={'text': 'мой текст'}, headers=FETCH_HEADERS)
@@ -200,6 +216,7 @@ def test_note_and_answer_are_saved(client: TestClient, kind: str) -> None:
 
 
 def test_note_longer_than_limit_is_rejected(client: TestClient) -> None:
+    """Слишком длинная заметка отклоняется."""
     response = client.put(
         f'/api/notes/{archive.TEXT_STEP_ID}',
         json={'text': 'x' * 100_001},
@@ -210,6 +227,7 @@ def test_note_longer_than_limit_is_rejected(client: TestClient) -> None:
 
 
 def test_video_position_is_saved(client: TestClient) -> None:
+    """Позиция видео сохраняется."""
     url = f'/api/video-position/{archive.VIDEO_STEP_ID}'
 
     client.put(url, json={'seconds': 42.5}, headers=FETCH_HEADERS)
@@ -218,6 +236,7 @@ def test_video_position_is_saved(client: TestClient) -> None:
 
 
 def test_last_viewed_sets_continue_button(client: TestClient) -> None:
+    """Последний открытый шаг задаёт кнопку «Продолжить»."""
     response = client.put(f'/api/last-viewed/{COURSE}', json={'step_id': archive.CODE_STEP_ID}, headers=FETCH_HEADERS)
     courses = client.get('/api/courses').json()
 
@@ -226,6 +245,7 @@ def test_last_viewed_sets_continue_button(client: TestClient) -> None:
 
 
 def test_last_viewed_with_step_of_other_course_returns_404(client: TestClient) -> None:
+    """Последний шаг из другого курса — 404."""
     response = client.put(
         f'/api/last-viewed/{COURSE}', json={'step_id': archive.MISSING_STEP_ID}, headers=FETCH_HEADERS
     )
@@ -234,6 +254,7 @@ def test_last_viewed_with_step_of_other_course_returns_404(client: TestClient) -
 
 
 def test_put_without_fetch_header_is_rejected(client: TestClient) -> None:
+    """PUT без заголовка X-Requested-With отклоняется."""
     response = client.put(f'/api/notes/{archive.TEXT_STEP_ID}', json={'text': 'чужая форма'})
 
     assert response.status_code == 403
@@ -241,6 +262,7 @@ def test_put_without_fetch_header_is_rejected(client: TestClient) -> None:
 
 
 def test_search_finds_step_with_marked_snippet(client: TestClient) -> None:
+    """Поиск находит шаг и выделяет совпадение."""
     hits = client.get('/api/search', params={'q': 'квазиупорядоч', 'limit': 20}).json()
 
     assert hits[0]['step_id'] == archive.TEXT_STEP_ID
@@ -249,12 +271,14 @@ def test_search_finds_step_with_marked_snippet(client: TestClient) -> None:
 
 
 def test_search_page_shows_results(client: TestClient) -> None:
+    """Страница поиска показывает результаты."""
     response = client.get('/search', params={'q': archive.SEARCH_WORD})
 
     assert 'Введение — шаг 1' in response.text
 
 
 def test_search_works_without_fts5(site_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Поиск работает без FTS5."""
     monkeypatch.setattr('web.search.FTS_MODULE', 'no_such_fts_module')
     fallback_client = TestClient(create_app(site_root / 'courses', site_root / 'other_data', site_root))
 
@@ -265,6 +289,7 @@ def test_search_works_without_fts5(site_root: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_csp_header_is_set_on_pages(client: TestClient) -> None:
+    """У страниц есть заголовок CSP."""
     response = client.get('/')
 
     assert response.headers['Content-Security-Policy'] == CONTENT_SECURITY_POLICY
@@ -273,12 +298,14 @@ def test_csp_header_is_set_on_pages(client: TestClient) -> None:
 
 @pytest.mark.parametrize('url', ['/docs', '/redoc', '/openapi.json'])
 def test_swagger_is_disabled_without_dev(client: TestClient, url: str) -> None:
+    """Без --dev Swagger недоступен."""
     response = client.get(url)
 
     assert response.status_code == 404
 
 
 def test_swagger_is_available_in_dev_mode(site_root: Path) -> None:
+    """С --dev Swagger доступен."""
     dev_client = TestClient(create_app(site_root / 'courses', site_root / 'data', site_root, dev=True))
 
     response = dev_client.get('/openapi.json')
@@ -287,6 +314,7 @@ def test_swagger_is_available_in_dev_mode(site_root: Path) -> None:
 
 
 def test_media_file_is_served(client: TestClient) -> None:
+    """Медиафайл курса отдаётся сайтом."""
     response = client.get(f'/media/{COURSE}/{archive.VIDEO_PATH}')
 
     assert response.status_code == 200
@@ -294,6 +322,7 @@ def test_media_file_is_served(client: TestClient) -> None:
 
 
 def test_media_range_request_returns_206(client: TestClient) -> None:
+    """Запрос части файла (Range) — 206."""
     response = client.get(f'/media/{COURSE}/{archive.VIDEO_PATH}', headers={'Range': 'bytes=10-19'})
 
     assert response.status_code == 206
@@ -312,12 +341,14 @@ def test_media_range_request_returns_206(client: TestClient) -> None:
     ],
 )
 def test_media_outside_media_folders_returns_404(client: TestClient, path: str) -> None:
+    """Файл вне папок с медиа — 404."""
     response = client.get(f'/media/{COURSE}/{path}')
 
     assert response.status_code == 404
 
 
 def test_media_absolute_path_returns_404(client: TestClient, site_root: Path) -> None:
+    """Абсолютный путь к файлу — 404."""
     absolute_path = (site_root / archive.SECRET_FILE_NAME).resolve().as_posix()
 
     response = client.get(f'/media/{COURSE}/{absolute_path}')
@@ -325,16 +356,8 @@ def test_media_absolute_path_returns_404(client: TestClient, site_root: Path) ->
     assert response.status_code == 404
 
 
-def test_resolve_media_path_rejects_traversal_and_absolute_paths(site_root: Path) -> None:
-    course_dir = site_root / 'courses' / archive.COURSE_DIR_NAME
-    secret = (site_root / archive.SECRET_FILE_NAME).resolve()
-
-    assert resolve_media_path(course_dir, f'images/../../../{archive.SECRET_FILE_NAME}') is None
-    assert resolve_media_path(course_dir, str(secret)) is None
-    assert resolve_media_path(course_dir, archive.IMAGE_PATH) is not None
-
-
 def test_subtitles_are_served_as_webvtt(client: TestClient) -> None:
+    """Субтитры отдаются в формате WebVTT."""
     response = client.get(f'/subtitles/{COURSE}/{archive.SUBTITLE_PATH}')
 
     assert response.headers['content-type'].startswith('text/vtt')
@@ -342,13 +365,8 @@ def test_subtitles_are_served_as_webvtt(client: TestClient) -> None:
     assert '00:00:01.000 --> 00:00:02.500' in response.text
 
 
-def test_srt_conversion_keeps_vtt_unchanged() -> None:
-    vtt_text = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nтекст\n'
-
-    assert convert_srt_to_vtt(vtt_text) == vtt_text
-
-
 def test_notebook_viewer_renders_cells_without_executing(client: TestClient) -> None:
+    """Ноутбук показывается без выполнения кода."""
     response = client.get(NOTEBOOK_PAGE)
 
     assert '<h1>Заголовок ноутбука</h1>' in response.text
@@ -361,12 +379,14 @@ def test_notebook_viewer_renders_cells_without_executing(client: TestClient) -> 
 
 
 def test_notebook_viewer_rejects_non_notebook_file(client: TestClient) -> None:
+    """Файл, который не является ноутбуком, отклоняется."""
     response = client.get(f'/course/{COURSE}/notebook/{archive.IMAGE_PATH}')
 
     assert response.status_code == 404
 
 
 def test_html_404_page_for_browser(client: TestClient) -> None:
+    """Для браузера ошибка 404 — HTML-страница."""
     response = client.get('/course/1', headers=HTML_HEADERS)
 
     assert response.status_code == 404

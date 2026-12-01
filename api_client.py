@@ -6,6 +6,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from typing import Any
 from urllib.parse import urlparse
 
@@ -140,7 +141,7 @@ class ApiClient:
         try:
             head = self.request(RequestSpec('HEAD', url))
             size_text = head.headers.get('Content-Length', '')
-            if head.status_code == 200 and size_text.isdigit():
+            if head.status_code == HTTPStatus.OK and size_text.isdigit():
                 return _probe_result(int(size_text), head.headers)
         except ApiError as error:
             if error.status not in (403, 405, 501):
@@ -148,7 +149,7 @@ class ApiClient:
         response = self.request(RequestSpec('GET', url, headers={'Range': 'bytes=0-0'}, is_stream=True))
         response.close()
         total = response.headers.get('Content-Range', '').rsplit('/', 1)[-1]
-        size = int(total) if response.status_code == 206 and total.isdigit() else None
+        size = int(total) if response.status_code == HTTPStatus.PARTIAL_CONTENT and total.isdigit() else None
         return _probe_result(size, response.headers)
 
     def request(self, spec: RequestSpec) -> requests.Response:
@@ -159,7 +160,9 @@ class ApiClient:
             response = self._send(spec, attempt)
             if response is None:
                 continue
-            if response.status_code == 401 and self._can_refresh(url) and not has_refreshed:
+            is_unauthorized = response.status_code == HTTPStatus.UNAUTHORIZED
+            can_retry_with_new_token = is_unauthorized and self._can_refresh(url) and not has_refreshed
+            if can_retry_with_new_token:
                 response.close()
                 has_refreshed = True
                 self._refresh_token()
@@ -235,14 +238,15 @@ class ApiClient:
 
 def _check_status(response: requests.Response, url: str) -> requests.Response:
     status = response.status_code
-    if status < 400 or status == 416:
+    # 416 не ошибка: запрошенная часть начинается за концом файла
+    if status < HTTPStatus.BAD_REQUEST or status == HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE:
         return response
     response.close()
-    if status == 401:
+    if status == HTTPStatus.UNAUTHORIZED:
         raise AuthError('Нет авторизации (401) после обновления токена. Выполните: python main.py auth')
-    if status == 403:
+    if status == HTTPStatus.FORBIDDEN:
         raise ForbiddenError(f'Нет доступа (403): {_short(url)}', status)
-    if status == 404:
+    if status == HTTPStatus.NOT_FOUND:
         raise NotFoundError(f'Не найдено (404): {_short(url)}', status)
     raise ApiError(f'HTTP {status}: {_short(url)}', status)
 

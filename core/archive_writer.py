@@ -59,11 +59,10 @@ def build_course_dir(courses_dir: Path, course: dict[str, Any]) -> Path:
 def rename_moved_lesson_folders(course_dir: Path, structure: CourseStructure, manifest: dict[str, Any]) -> int:
     """Переименовывает папки уроков, у которых сменился номер или название (os.replace, без удаления)."""
     old_syllabus = read_json(course_dir / SYLLABUS_NAME, default={}) or {}
-    old_folders = {
-        lesson.get('lesson_id'): lesson.get('folder')
-        for section in old_syllabus.get('sections', [])
-        for lesson in section.get('lessons', [])
-    }
+    old_folders = {}
+    for section in old_syllabus.get('sections', []):
+        for lesson in section.get('lessons', []):
+            old_folders[lesson.get('lesson_id')] = lesson.get('folder')
     renamed = 0
     for entry in structure.lessons:
         old_folder = old_folders.get(entry.lesson.get('id'))

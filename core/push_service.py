@@ -79,10 +79,13 @@ def fetch_step_assignments(client: ApiClient, course_dir: Path, step_ids: set[in
     for section in syllabus.get('sections', []):
         for lesson in section.get('lessons', []):
             lesson_step_ids = {step.get('step_id') for step in lesson.get('steps', [])}
-            if lesson_step_ids & step_ids and lesson.get('unit_id'):
+            has_needed_steps = bool(lesson_step_ids & step_ids)
+            if has_needed_steps and lesson.get('unit_id'):
                 unit_ids.append(lesson['unit_id'])
     units = client.get_by_ids('units', unit_ids)
-    assignment_ids = [assignment for unit in units for assignment in unit.get('assignments') or []]
+    assignment_ids: list[int] = []
+    for unit in units:
+        assignment_ids.extend(unit.get('assignments') or [])
     assignments = client.get_by_ids('assignments', assignment_ids)
     return {int(item['step']): int(item['id']) for item in assignments if item.get('step') in step_ids}
 

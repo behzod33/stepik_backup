@@ -20,6 +20,7 @@ from core.course_service import (
     fetch_available_courses,
     fetch_progresses,
 )
+from core.media_links import KIND_VIDEO
 from exporters.course_groups import GROUP_ORDER, GROUP_TITLES, get_course_group, get_group_sort_key, split_by_group
 from storage.manifest import NEEDS_DOWNLOAD, FileStatus, get_file_status, load_manifest
 from utils import read_json, relative_posix, write_json_atomic, write_text_atomic
@@ -31,6 +32,8 @@ DEFAULT_SORT = 'group'
 SORT_KEYS = ('group', 'id', 'title', 'category', 'progress', 'access', 'size', 'last_sync')
 SUMMARY_MAX_LENGTH = 300
 ACCESS_ORDER = {'available': 0, 'partial': 1, 'unavailable': 2}
+UNKNOWN_ACCESS_ORDER = 9
+DATE_TIME_LENGTH = 16
 BYTES_PER_MB = 1024 * 1024
 CATALOG_JSON = 'catalog.json'
 CATALOG_MD = 'COURSES.md'
@@ -41,8 +44,10 @@ def build_catalog_rows(client: ApiClient, scope: str, courses_dir: Path, catalog
     """Строки каталога по всем курсам выбранной категории (поля раздела 7.2)."""
     infos = fetch_available_courses(client, scope)
     progresses = fetch_progresses(client, [str(info.course.get('progress') or '') for info in infos])
-    author_ids = sorted({author for info in infos for author in info.course.get('authors') or []})
-    authors = fetch_author_names(client, author_ids)
+    author_ids: set[int] = set()
+    for info in infos:
+        author_ids.update(info.course.get('authors') or [])
+    authors = fetch_author_names(client, sorted(author_ids))
     rows = []
     for info in infos:
         progress = progresses.get(str(info.course.get('progress') or ''), {})
@@ -105,7 +110,8 @@ def apply_local_state(row: dict[str, Any], courses_dir: Path, catalog_dir: Path)
     row['last_sync'] = manifest.get('last_sync')
     row['size_bytes'] = sum(path.stat().st_size for path in course_dir.rglob('*') if path.is_file())
     row['local_readme'] = relative_posix(readme, catalog_dir) if readme.is_file() else None
-    row['n_videos'] = sum(1 for record in files if record.get('kind') == 'video' and record.get('is_current'))
+    videos = [record for record in files if record.get('kind') == KIND_VIDEO]
+    row['n_videos'] = sum(1 for record in videos if record.get('is_current'))
     steps = manifest['steps'].values()
     open_steps = sum(1 for step in steps if step.get('status') == FileStatus.DOWNLOADED)
     row['access'], row['access_reason'] = classify_access(open_steps, len(manifest['steps']))
@@ -130,7 +136,8 @@ def build_not_enrolled_rows(rows: list[dict[str, Any]], courses_dir: Path, catal
     for course_json in sorted(courses_dir.glob('*/course.json')):
         is_backup = '.bak' in course_json.parent.name
         course = read_json(course_json, default={}) or {}
-        if is_backup or not course.get('id') or course['id'] in known_ids:
+        is_known = not course.get('id') or course['id'] in known_ids
+        if is_backup or is_known:
             continue
         info = CourseInfo(course, 'enrolled', False, False, False)
         row = build_row(info, {}, {})
@@ -148,7 +155,7 @@ def sort_rows(rows: list[dict[str, Any]], key: str, descending: bool) -> list[di
         'title': lambda row: row['title'].lower(),
         'category': lambda row: (row['category'], row['title'].lower()),
         'progress': lambda row: (row['progress']['percent'], row['title'].lower()),
-        'access': lambda row: (ACCESS_ORDER.get(row['access'] or '', 9), row['title'].lower()),
+        'access': lambda row: (ACCESS_ORDER.get(row['access'] or '', UNKNOWN_ACCESS_ORDER), row['title'].lower()),
         'size': lambda row: row['size_bytes'],
         'last_sync': lambda row: row['last_sync'] or '',
     }
@@ -212,24 +219,6 @@ def render_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def _markdown_table(rows: list[dict[str, Any]]) -> list[str]:
-    lines = [
-        '| ID | Курс | Категория | Авторы | Уроков | Шагов | Видео | Прогресс | Доступ | Копия | Синхронизация | МБ |',
-        '|---:|---|---|---|---:|---:|---:|---:|---|---|---|---:|',
-    ]
-    for row in rows:
-        title = _escape_md(row['title'])
-        local = f' · [локально]({row["local_readme"]})' if row['local_readme'] else ''
-        lines.append(
-            f'| {row["id"]} | [{title}]({row["url"]}){local} | {row["category"]} | '
-            f'{_escape_md(", ".join(row["authors"]))} '
-            f'| {row["n_lessons"]} | {row["n_steps"]} | {row["n_videos"] if row["n_videos"] is not None else "—"} '
-            f'| {row["progress"]["percent"]}% | {row["access"] or "—"} {row["access_reason"] or ""} '
-            f'| {row["backup_status"]} | {(row["last_sync"] or "—")[:16]} | {row["size_bytes"] / BYTES_PER_MB:.1f} |',
-        )
-    return lines
-
-
 def render_html(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     """COURSES.html: один файл без внешних ссылок, сортировка по клику на заголовок и фильтр."""
     body_rows = '\n'.join(_html_row(row) for row in rows)
@@ -240,9 +229,37 @@ def render_html(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     return HTML_TEMPLATE.replace('__SUMMARY__', html.escape(header)).replace('__ROWS__', body_rows)
 
 
+def to_plain_text(value: Any) -> str:
+    """Текст без HTML в одну строку, не длиннее SUMMARY_MAX_LENGTH."""
+    text = ' '.join(BeautifulSoup(str(value or ''), 'html.parser').get_text(' ').split())
+    if len(text) <= SUMMARY_MAX_LENGTH:
+        return text
+    return text[: SUMMARY_MAX_LENGTH - 1].rstrip() + '…'
+
+
+def _markdown_table(rows: list[dict[str, Any]]) -> list[str]:
+    lines = [
+        '| ID | Курс | Категория | Авторы | Уроков | Шагов | Видео | Прогресс | Доступ | Копия | Синхронизация | МБ |',
+        '|---:|---|---|---|---:|---:|---:|---:|---|---|---|---:|',
+    ]
+    for row in rows:
+        title = _escape_md(row['title'])
+        local = f' · [локально]({row["local_readme"]})' if row['local_readme'] else ''
+        last_sync = (row['last_sync'] or '—')[:DATE_TIME_LENGTH]
+        lines.append(
+            f'| {row["id"]} | [{title}]({row["url"]}){local} | {row["category"]} | '
+            f'{_escape_md(", ".join(row["authors"]))} '
+            f'| {row["n_lessons"]} | {row["n_steps"]} | {row["n_videos"] if row["n_videos"] is not None else "—"} '
+            f'| {row["progress"]["percent"]}% | {row["access"] or "—"} {row["access_reason"] or ""} '
+            f'| {row["backup_status"]} | {last_sync} | {row["size_bytes"] / BYTES_PER_MB:.1f} |',
+        )
+    return lines
+
+
 def _html_row(row: dict[str, Any]) -> str:
     escape = html.escape
     group = get_course_group(row)
+    access_order = ACCESS_ORDER.get(row['access'] or '', UNKNOWN_ACCESS_ORDER)
     local = f' · <a href="{escape(row["local_readme"])}">локально</a>' if row['local_readme'] else ''
     cells = [
         f'<td class="n">{row["id"]}</td>',
@@ -254,20 +271,12 @@ def _html_row(row: dict[str, Any]) -> str:
         f'<td class="n">{row["n_lessons"]}</td>',
         f'<td class="n">{row["n_steps"]}</td>',
         f'<td class="n" data-v="{row["progress"]["percent"]}">{row["progress"]["percent"]}%</td>',
-        f'<td data-v="{ACCESS_ORDER.get(row["access"] or "", 9)}">{escape(row["access"] or "—")}</td>',
+        f'<td data-v="{access_order}">{escape(row["access"] or "—")}</td>',
         f'<td>{escape(row["backup_status"])}</td>',
-        f'<td>{escape((row["last_sync"] or "—")[:16])}</td>',
+        f'<td>{escape((row["last_sync"] or "—")[:DATE_TIME_LENGTH])}</td>',
         f'<td class="n" data-v="{row["size_bytes"]}">{row["size_bytes"] / BYTES_PER_MB:.1f}</td>',
     ]
     return f'<tr>{"".join(cells)}</tr>'
-
-
-def to_plain_text(value: Any) -> str:
-    """Текст без HTML в одну строку, не длиннее SUMMARY_MAX_LENGTH."""
-    text = ' '.join(BeautifulSoup(str(value or ''), 'html.parser').get_text(' ').split())
-    if len(text) <= SUMMARY_MAX_LENGTH:
-        return text
-    return text[: SUMMARY_MAX_LENGTH - 1].rstrip() + '…'
 
 
 def _escape_md(text: str) -> str:
