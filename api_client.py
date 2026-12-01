@@ -178,6 +178,9 @@ class ApiClient:
 
     def _send(self, spec: RequestSpec, attempt: int) -> requests.Response | None:
         all_headers = {'User-Agent': config.USER_AGENT, **spec.headers}
+        if not spec.is_api:
+            # у сжатого файла Content-Length — размер сжатых данных: его нельзя сравнить с файлом и докачать
+            all_headers.setdefault('Accept-Encoding', 'identity')
         if self._can_refresh(spec.url) and self.token_source:
             all_headers['Authorization'] = f'Bearer {self.token_source(False)}'
         if spec.is_api:

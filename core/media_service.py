@@ -13,7 +13,16 @@ from tqdm import tqdm
 
 import config
 from api_client import ApiClient, ApiError, ForbiddenError, NotFoundError
-from core.media_links import KIND_VIDEO, MediaTask, to_direct_url
+from core.media_links import (
+    IMAGE_EXTENSIONS,
+    KIND_IMAGE,
+    KIND_THUMBNAIL,
+    KIND_VIDEO,
+    VIDEO_FILE_EXTENSIONS,
+    MediaTask,
+    get_extension,
+    to_direct_url,
+)
 from storage.manifest import (
     NEEDS_DOWNLOAD,
     FileRecord,
@@ -32,6 +41,32 @@ logger = logging.getLogger(__name__)
 CHUNK_SIZE = 1024 * 1024
 BYTES_PER_MB = 1024 * 1024
 BITS_PER_BYTE = 8
+HTML_CONTENT_TYPE = 'text/html'
+NO_ENCODING = frozenset(['', 'identity'])
+# Эти файлы не бывают HTML: если сервер прислал страницу, самого файла по ссылке нет
+BINARY_KINDS = frozenset([KIND_IMAGE, KIND_THUMBNAIL, KIND_VIDEO])
+DOCUMENT_EXTENSIONS = frozenset(
+    [
+        'pdf',
+        'zip',
+        'rar',
+        '7z',
+        'tar',
+        'gz',
+        'xlsx',
+        'xls',
+        'docx',
+        'doc',
+        'pptx',
+        'ppt',
+        'odt',
+        'ods',
+        'mp3',
+        'wav',
+        'parquet',
+    ],
+)
+BINARY_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_FILE_EXTENSIONS | DOCUMENT_EXTENSIONS
 # оценка битрейта, Мбит/с, если размер видео узнать не удалось (раздел 6.5)
 VIDEO_MBITS_BY_QUALITY = ((360, 0.6), (540, 1.0), (720, 2.0), (1080, 4.0))
 
@@ -57,7 +92,7 @@ class SizeEstimate:
 
 @dataclass
 class DownloadSummary:
-    """Итог загрузки медиафайлов одного курса."""
+    """Итог загрузки медиафайлов одного курса: problems — недоступные файлы, failures — ошибки загрузки."""
 
     downloaded: int = 0
     resumed: int = 0
@@ -66,6 +101,7 @@ class DownloadSummary:
     bytes_downloaded: int = 0
     kinds: dict[str, int] = field(default_factory=dict)
     problems: list[dict[str, Any]] = field(default_factory=list)
+    failures: list[dict[str, Any]] = field(default_factory=list)
 
 
 class SizeLimitError(Exception):
@@ -73,7 +109,11 @@ class SizeLimitError(Exception):
 
 
 class IncompleteError(Exception):
-    """Получено меньше байтов, чем обещал сервер; .part остаётся для докачки."""
+    """Размер файла не совпал с обещанным; .part остаётся для докачки."""
+
+
+class WebPageError(Exception):
+    """По ссылке на файл сервер отдал веб-страницу."""
 
 
 def decide_action(task: MediaTask, record: FileRecord | None, course_dir: Path, is_forced: bool) -> MediaAction:
@@ -153,9 +193,10 @@ def download_file(client: ApiClient, task: MediaTask, course_dir: Path) -> FileR
     target = course_dir / task.relative_path
     part_path = target.with_name(f'{target.name}.part')
     offset = part_path.stat().st_size if part_path.is_file() else 0
-    headers = {'Range': f'bytes={offset}-'} if offset else {}
-    response = client.open_download(to_direct_url(task.url), headers)
+    response = _open_file(client, task, offset)
     try:
+        if _is_web_page(response, task):
+            raise WebPageError('по ссылке открывается веб-страница, а не файл')
         expected_size, is_append = _read_expected_size(response, offset, task)
         part_path.parent.mkdir(parents=True, exist_ok=True)
         with part_path.open('ab' if is_append else 'wb') as file:
@@ -173,6 +214,33 @@ def download_file(client: ApiClient, task: MediaTask, course_dir: Path) -> FileR
     return record
 
 
+def _open_file(client: ApiClient, task: MediaTask, offset: int) -> Any:
+    """Открывает файл с докачкой; если продолжить .part нельзя, запрашивает файл целиком."""
+    url = to_direct_url(task.url)
+    if not offset:
+        return client.open_download(url)
+    response = client.open_download(url, {'Range': f'bytes={offset}-'})
+    # 416 — .part не меньше файла, а в теле ответа текст ошибки; сжатую часть нельзя дописать к обычной
+    is_range_wrong = response.status_code == HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+    is_encoded_part = response.status_code == HTTPStatus.PARTIAL_CONTENT and _is_encoded(response)
+    if not is_range_wrong and not is_encoded_part:
+        return response
+    response.close()
+    return client.open_download(url)
+
+
+def _is_encoded(response: Any) -> bool:
+    """True, если сервер сжал ответ, хотя файл запрошен без сжатия."""
+    return response.headers.get('Content-Encoding', '').strip().lower() not in NO_ENCODING
+
+
+def _is_web_page(response: Any, task: MediaTask) -> bool:
+    """True, если вместо картинки, видео или документа пришла веб-страница."""
+    is_html = response.headers.get('Content-Type', '').strip().lower().startswith(HTML_CONTENT_TYPE)
+    is_binary = task.kind in BINARY_KINDS or get_extension(task.url) in BINARY_EXTENSIONS
+    return is_html and is_binary
+
+
 def _read_expected_size(response: Any, offset: int, task: MediaTask) -> tuple[int | None, bool]:
     # ответ 200 на запрос с Range значит, что сервер не умеет докачку — загружаем заново
     is_append = response.status_code == HTTPStatus.PARTIAL_CONTENT and offset > 0
@@ -186,7 +254,8 @@ def _read_expected_size(response: Any, offset: int, task: MediaTask) -> tuple[in
     is_too_big = bool(limit_mb) and expected is not None and expected > limit_mb * BYTES_PER_MB
     if is_too_big:
         raise SizeLimitError(f'{(expected or 0) // BYTES_PER_MB} МБ больше лимита {limit_mb} МБ')
-    return expected, is_append
+    # requests распаковывает сжатый ответ, поэтому размер файла не равен Content-Length
+    return (None if _is_encoded(response) else expected), is_append
 
 
 def _build_record(task: MediaTask, part_path: Path, headers: Any) -> FileRecord:
@@ -214,7 +283,7 @@ def _build_record(task: MediaTask, part_path: Path, headers: Any) -> FileRecord:
 def _download_safely(client: ApiClient, task: MediaTask, course_dir: Path) -> FileRecord | Exception:
     try:
         return download_file(client, task, course_dir)
-    except (SizeLimitError, ForbiddenError, NotFoundError, ApiError, IncompleteError, OSError) as error:
+    except (SizeLimitError, WebPageError, ApiError, IncompleteError, OSError) as error:
         return error
 
 
@@ -237,10 +306,17 @@ def _apply_outcome(
     _remember_source(manifest, task)
     if status == FileStatus.UNAVAILABLE:
         summary.unavailable += 1
+        summary.problems.append({'url': task.url, 'step_ids': task.step_ids, 'reason': str(reason or Reason.ERROR)})
     else:
         summary.errors += 1
-    summary.problems.append({'url': task.url, 'step_ids': task.step_ids, 'reason': str(reason or Reason.ERROR)})
+        summary.failures.append({'object': task.relative_path, 'message': _describe_error(outcome)})
     logger.warning('Файл не загружен (%s): %s — %s', reason or 'ошибка', task.relative_path, outcome)
+
+
+def _describe_error(error: Exception) -> str:
+    """Текст ошибки для отчёта. В сетевых ошибках бывает полный URL с подписью, поэтому берётся только их название."""
+    has_safe_text = isinstance(error, (ApiError, IncompleteError))
+    return str(error) if has_safe_text else f'сбой сети или диска ({error.__class__.__name__})'
 
 
 def _reason_for(error: Exception) -> Reason | None:
@@ -250,6 +326,8 @@ def _reason_for(error: Exception) -> Reason | None:
         return Reason.FORBIDDEN
     if isinstance(error, NotFoundError):
         return Reason.NOT_FOUND
+    if isinstance(error, WebPageError):
+        return Reason.EXTERNAL
     return None
 
 

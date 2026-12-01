@@ -251,6 +251,8 @@ def _download_media(client: ApiClient, plan: CoursePlan, options: BackupOptions)
         say(f'  загрузка файлов: {len(to_download)}')
     summary = download_tasks(client, to_download, plan.course_dir, plan.manifest)
     plan.issues['unavailable'].extend(summary.problems)
+    for failure in summary.failures:
+        plan.issues['errors'].append({'course_id': plan.course.get('id'), **failure})
     return summary
 
 
