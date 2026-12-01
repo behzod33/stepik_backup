@@ -74,32 +74,33 @@ def fetch_author_names(client: ApiClient, user_ids: list[int]) -> dict[int, str]
 
 
 def check_remote_access(client: ApiClient, course: dict[str, Any]) -> tuple[str, str | None]:
-    """Доступ к незагруженному курсу по шагам первого, среднего и последнего урока (раздел 7.3)."""
+    """Доступ к незагруженному курсу: закрытые уроки и шаги трёх открытых уроков (раздел 7.3)."""
     if not course.get('sections'):
         return ACCESS_UNAVAILABLE, 'empty_course'
     try:
-        lessons = _fetch_lessons_with_steps(client, course)
-        probe_step_ids = _pick_probe_step_ids(lessons)
-        if not probe_step_ids:
-            return ACCESS_UNAVAILABLE, 'empty_course'
+        lessons = _fetch_lessons(client, course)
+        open_lessons = [lesson for lesson in lessons if lesson.get('steps')]
+        probe_step_ids = _pick_probe_step_ids(open_lessons)
         steps = client.get_by_ids('steps', probe_step_ids)
     except ForbiddenError:
         return ACCESS_UNAVAILABLE, 'forbidden'
     except NotFoundError:
         return ACCESS_UNAVAILABLE, 'not_found'
     open_count = sum(1 for step in steps if step.get('block'))
-    return classify_access(open_count, len(probe_step_ids))
+    return classify_access(open_count, len(probe_step_ids), len(lessons) - len(open_lessons))
 
 
-def classify_access(open_count: int, total_count: int) -> tuple[str, str | None]:
-    """Все с содержимым — available, часть — partial, ни одного — unavailable."""
-    if total_count == 0:
-        return ACCESS_UNAVAILABLE, 'empty_course'
-    if open_count == total_count:
-        return ACCESS_AVAILABLE, None
-    if open_count == 0:
+def classify_access(open_steps: int, total_steps: int, closed_lessons: int) -> tuple[str, str | None]:
+    """Доступ и его причина по числу открытых шагов, всех шагов и закрытых уроков (раздел 7.3)."""
+    if total_steps == 0:
+        return ACCESS_UNAVAILABLE, 'closed_lessons' if closed_lessons else 'empty_course'
+    if open_steps == 0:
         return ACCESS_UNAVAILABLE, 'closed_steps'
-    return ACCESS_PARTIAL, 'closed_steps'
+    if closed_lessons:
+        return ACCESS_PARTIAL, 'closed_lessons'
+    if open_steps < total_steps:
+        return ACCESS_PARTIAL, 'closed_steps'
+    return ACCESS_AVAILABLE, None
 
 
 def _build_course_info(
@@ -119,14 +120,13 @@ def _build_course_info(
     )
 
 
-def _fetch_lessons_with_steps(client: ApiClient, course: dict[str, Any]) -> list[dict[str, Any]]:
+def _fetch_lessons(client: ApiClient, course: dict[str, Any]) -> list[dict[str, Any]]:
     sections = client.get_by_ids('sections', course.get('sections') or [])
     unit_ids: list[int] = []
     for section in sections:
         unit_ids.extend(section.get('units') or [])
     units = client.get_by_ids('units', unit_ids)
-    lessons = client.get_by_ids('lessons', [unit.get('lesson') for unit in units if unit.get('lesson')])
-    return [lesson for lesson in lessons if lesson.get('steps')]
+    return client.get_by_ids('lessons', [unit.get('lesson') for unit in units if unit.get('lesson')])
 
 
 def _pick_probe_step_ids(lessons: list[dict[str, Any]]) -> list[int]:

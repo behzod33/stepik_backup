@@ -10,7 +10,7 @@ from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 
 import exporters
 from api_client import ApiClient
-from core.archive_writer import find_course_dir
+from core.archive_writer import SYLLABUS_NAME, find_course_dir
 from core.course_service import (
     ACCESS_AVAILABLE,
     CourseInfo,
@@ -114,7 +114,8 @@ def apply_local_state(row: dict[str, Any], courses_dir: Path, catalog_dir: Path)
     row['n_videos'] = sum(1 for record in videos if record.get('is_current'))
     steps = manifest['steps'].values()
     open_steps = sum(1 for step in steps if step.get('status') == FileStatus.DOWNLOADED)
-    row['access'], row['access_reason'] = classify_access(open_steps, len(manifest['steps']))
+    closed_lessons = _count_closed_lessons(course_dir)
+    row['access'], row['access_reason'] = classify_access(open_steps, len(manifest['steps']), closed_lessons)
 
 
 def get_backup_status(manifest: dict[str, Any], course_update_date: str | None) -> str:
@@ -235,6 +236,15 @@ def to_plain_text(value: Any) -> str:
     if len(text) <= SUMMARY_MAX_LENGTH:
         return text
     return text[: SUMMARY_MAX_LENGTH - 1].rstrip() + '…'
+
+
+def _count_closed_lessons(course_dir: Path) -> int:
+    # у закрытого урока API возвращает пустой список шагов (docs/DECISIONS.md, 2026-12-01)
+    syllabus = read_json(course_dir / SYLLABUS_NAME, default={}) or {}
+    closed_lessons = 0
+    for section in syllabus.get('sections', []):
+        closed_lessons += sum(1 for lesson in section.get('lessons', []) if not lesson.get('steps'))
+    return closed_lessons
 
 
 def _markdown_table(rows: list[dict[str, Any]]) -> list[str]:

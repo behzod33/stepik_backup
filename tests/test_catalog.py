@@ -5,8 +5,16 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from api_client import ApiClient
-from core.course_service import ACCESS_AVAILABLE, ACCESS_PARTIAL, ACCESS_UNAVAILABLE, check_remote_access
+from core.course_service import (
+    ACCESS_AVAILABLE,
+    ACCESS_PARTIAL,
+    ACCESS_UNAVAILABLE,
+    check_remote_access,
+    classify_access,
+)
 from exporters.catalog import build_catalog_rows, sort_rows, write_catalog
 from exporters.course_groups import split_by_group
 from tests.conftest import FakeStepik, run_backup
@@ -20,6 +28,47 @@ def test_remote_access_of_not_downloaded_course(client: ApiClient, fake_stepik: 
     fake_stepik.data['steps']['5002']['block'] = None
 
     assert check_remote_access(client, course) == (ACCESS_PARTIAL, 'closed_steps')
+
+
+def test_remote_course_with_closed_lessons(client: ApiClient, fake_stepik: FakeStepik) -> None:
+    """Незагруженный курс: закрыт один урок — partial, закрыты все — unavailable."""
+    course = fake_stepik.data['courses']['10']
+    fake_stepik.data['lessons']['501']['steps'] = []
+    assert check_remote_access(client, course) == (ACCESS_PARTIAL, 'closed_lessons')
+
+    fake_stepik.data['lessons']['500']['steps'] = []
+
+    assert check_remote_access(client, course) == (ACCESS_UNAVAILABLE, 'closed_lessons')
+
+
+def test_downloaded_course_with_closed_lesson_is_partial(
+    client: ApiClient, courses_dir: Path, tmp_path: Path, fake_stepik: FakeStepik
+) -> None:
+    """Загруженный курс: все сохранённые шаги открыты, но один урок закрыт — partial."""
+    fake_stepik.data['lessons']['501']['steps'] = []
+    run_backup(client, courses_dir)
+
+    row = build_catalog_rows(client, 'all', courses_dir, tmp_path)[0]
+
+    assert (row['access'], row['access_reason']) == (ACCESS_PARTIAL, 'closed_lessons')
+
+
+@pytest.mark.parametrize(
+    ('open_steps', 'total_steps', 'closed_lessons', 'expected'),
+    [
+        (3, 3, 0, (ACCESS_AVAILABLE, None)),
+        (2, 3, 0, (ACCESS_PARTIAL, 'closed_steps')),
+        (3, 3, 1, (ACCESS_PARTIAL, 'closed_lessons')),
+        (0, 3, 1, (ACCESS_UNAVAILABLE, 'closed_steps')),
+        (0, 0, 1, (ACCESS_UNAVAILABLE, 'closed_lessons')),
+        (0, 0, 0, (ACCESS_UNAVAILABLE, 'empty_course')),
+    ],
+)
+def test_access_by_steps_and_lessons(
+    open_steps: int, total_steps: int, closed_lessons: int, expected: tuple[str, str | None]
+) -> None:
+    """Все сочетания открытых шагов и закрытых уроков."""
+    assert classify_access(open_steps, total_steps, closed_lessons) == expected
 
 
 def test_course_without_sections_is_empty(client: ApiClient) -> None:
