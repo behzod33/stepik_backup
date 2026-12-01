@@ -13,8 +13,13 @@
     "100": {"id": 100, "title": "Модуль 1", "position": 1, "units": [1000, 1001], "course": 10, "update_date": "2024-01-01T00:00:00Z"}
   },
   "units": {
-    "1000": {"id": 1000, "lesson": 500, "section": 100, "position": 1},
-    "1001": {"id": 1001, "lesson": 501, "section": 100, "position": 2}
+    "1000": {"id": 1000, "lesson": 500, "section": 100, "position": 1, "assignments": [9000, 9001]},
+    "1001": {"id": 1001, "lesson": 501, "section": 100, "position": 2, "assignments": [9002]}
+  },
+  "assignments": {
+    "9000": {"id": 9000, "step": 5000, "unit": 1000},
+    "9001": {"id": 9001, "step": 5001, "unit": 1000},
+    "9002": {"id": 9002, "step": 5002, "unit": 1001}
   },
   "lessons": {
     "500": {"id": 500, "title": "Урок первый", "steps": [5000, 5001], "update_date": "2024-01-01T00:00:00Z"},
@@ -57,7 +62,7 @@
   },
   "progresses": {
     "78-10": {"id": "78-10", "n_steps": 3, "n_steps_passed": 1, "score": 1.0, "is_passed": false},
-    "77-5000": {"id": "77-5000", "is_passed": true, "score": 0, "n_steps_passed": 1, "n_steps_attempted": 1}
+    "77-5000": {"id": "77-5000", "is_passed": false, "score": 0, "n_steps_passed": 1, "n_steps_attempted": 1}
   },
   "users": {"5": {"id": 5, "full_name": "Иван Автор"}},
   "attempts": [{"id": 9, "step": 5001, "dataset": null}],

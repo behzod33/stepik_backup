@@ -25,6 +25,7 @@ class CourseInfo:
     is_favorite: bool
     is_pinned: bool
     is_archived: bool
+    enrollment_id: int | None = None
 
 
 def fetch_available_courses(client: ApiClient, scope: str) -> list[CourseInfo]:
@@ -114,6 +115,7 @@ def _build_course_info(
         is_favorite=bool(record.get('is_favorite')),
         is_pinned=bool(record.get('is_pinned')),
         is_archived=bool(record.get('is_archived')),
+        enrollment_id=record.get('id'),
     )
 
 

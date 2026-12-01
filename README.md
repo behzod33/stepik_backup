@@ -4,7 +4,8 @@
 
 Резервная копия всех доступных вам курсов Stepik через официальный REST API (тексты, задания, изображения, вложения, видео,
 субтитры), каталог курсов (`COURSES.md`, `COURSES.html`, `catalog.json`) и локальный учебный сайт на FastAPI, работающий без
-интернета. Только чтение: решения не отправляются, попытки не создаются, DRM и платные ограничения не обходятся.
+интернета. Решения не отправляются, попытки не создаются, DRM и платные ограничения не обходятся. Единственная отправка на
+Stepik — отметки просмотра теории командой `push-progress`.
 ТЗ — `docs/TASK_stepik_backup.md`, решения и расхождения с API — `docs/DECISIONS.md`.
 
 ## 2. Требования
@@ -41,17 +42,27 @@ Secret — в `.env`. `python main.py auth` определяет grant сам: �
 ```bash
 python main.py auth [--grant authorization-code|client-credentials]
 python main.py courses [--scope enrolled|teaching|all]
-python main.py catalog [--scope ...] [--sort id|title|category|progress|access|size|last_sync] [--desc]   # синоним: check
+python main.py catalog [--scope ...] [--sort group|id|title|category|progress|access|size|last_sync] [--desc]   # синоним: check
 python main.py info --course-id ID
 python main.py backup --course-id ID [--course-id ID ...] [опции]
 python main.py backup-all [--scope ...] [опции]
-python main.py sync [--course-id ID ...] [опции]
+python main.py sync [--course-id ID ...] [--show-output] [опции]
 python main.py status [--course-id ID ...]
 python main.py verify [--course-id ID ...] [--fix] [--rebuild-manifest]
 python main.py serve [--host 127.0.0.1] [--port 8000] [--dev]
 python main.py export-progress [--out файл]
 python main.py import-progress файл
+python main.py push-progress [--course-id ID ...] [--dry-run]
+
+python stepik_explorer.py                                   # меню
+python stepik_explorer.py my [--scope enrolled|teaching|all]
+python stepik_explorer.py search "запрос" [--limit 20]
+python stepik_explorer.py info --course-id ID
+python stepik_explorer.py plan --course-id ID [--with-lessons [--yes]]
 ```
+
+`courses`, `my` и каталог делят курсы на группы: «Архив», «Пройдены», «Не начаты», «Прохожу». В плане открытые уроки отмечены
+«+». `plan --with-lessons` показывает оценку, а с `--yes` загружает открытые уроки (для курса с полным доступом — весь курс).
 
 Опции загрузки: `--format json|markdown|both`, `--force`, `--retry-unavailable`, `--no-media`, `--no-video`, `--video-only`,
 `--video-quality <N>[p]|best|worst`, `--submissions`, `--dry-run`, `--yes`.
@@ -72,7 +83,8 @@ courses/<course_id>_<slug>/
 
 ## 8. Видео
 
-Качество — ближайшее не выше заданного (если все выше — наименьшее), `best`/`worst`. Потоки HLS/DASH не загружаются
+Качество — ближайшее не выше заданного (если все выше — наименьшее), `best`/`worst`; по умолчанию `best`.
+Одно видео — один файл: прежнее качество удаляется только после полной загрузки нового. Если Stepik сам убрал высокое качество, лучший файл остаётся. Потоки HLS/DASH не загружаются
 (`protected_stream`). Перед загрузкой оценивается объём: размер с сервера (CDN Stepik не поддерживает HEAD — используется GET на
 1 байт), иначе оценка по битрейту. Не хватает места с учётом `DISK_RESERVE_GB` — код 4; объём больше `CONFIRM_DOWNLOAD_GB` —
 код 5 без `--yes`. Оценка без загрузки: `python main.py backup-all --dry-run`. Лимиты: `MAX_MEDIA_MB`, `MAX_VIDEO_MB`.
@@ -81,7 +93,8 @@ courses/<course_id>_<slug>/
 
 Все шаги курса запрашиваются батчами по 100 и сравниваются по `update_date`; изменённый шаг переписывается (старая версия — в
 `history/`), его медиа проверяются по размеру/ETag. Неизменённый курс — ни одного запроса к медиафайлам. Загрузка идёт в `*.part`
-с докачкой через `Range`, манифест пишется после каждого файла. Ничего не удаляется: исчезнувшее из API — `removed_upstream`.
+с докачкой через `Range`, манифест пишется после каждого файла. Удаляется только заменённое видео
+(раздел 8); исчезнувшее из API — `removed_upstream`.
 Статусы файлов: `downloaded`, `partial`, `outdated`, `missing`, `corrupted`, `unavailable` (с причиной), `removed_upstream`.
 Повреждённый манифест восстанавливается по файлам (`verify --rebuild-manifest` или автоматически). `backup-all` пропускает
 полностью актуальные курсы.
@@ -93,14 +106,22 @@ courses/<course_id>_<slug>/
 С телефона: `python main.py serve --host 0.0.0.0` и `http://<IP-компьютера>:8000`. **Авторизации на сайте нет** — открывайте
 доступ только в доверенной сети. Swagger — только с `--dev`.
 
+Страница «Команды» (`/tools`) запускает команды кнопками, показывает их вывод и может остановить текущую. Одновременно
+выполняется одна команда. Страница открывается только на том же компьютере, по адресу `127.0.0.1` или `localhost`. Остановленная
+загрузка продолжится при следующем запуске той же команды.
+
 ## 11. Резервная копия прогресса и заметок
 
 `serve` при запуске копирует `data/learning.db` в `backups/` (хранятся `DB_BACKUPS_KEEP`). `export-progress` / `import-progress` —
 JSON с объединением записей по `updated_at`.
 
+`push-progress` отправляет на Stepik отметки просмотра (`POST /api/views`) для теории и видео с отметкой «Пройдено» на сайте.
+Сначала проверьте список: `python main.py push-progress --dry-run`. Отменить отправку нельзя. Задания не отправляются: команда
+выводит ссылки на них.
+
 ## 12. Синхронизация по расписанию
 
-Без терминала `sync` пишет результат только в лог и отчёт. Linux/macOS (`crontab -e`):
+Без терминала `sync` пишет результат только в лог и отчёт (с `--show-output` — ещё и в stdout). Linux/macOS (`crontab -e`):
 `30 3 * * * cd <папка проекта> && .venv/bin/python main.py sync`.
 Windows: Планировщик задач → «Создать простую задачу» → ежедневно → программа `.venv\Scripts\python.exe`, аргументы
 `main.py sync`, рабочая папка — папка проекта.

@@ -149,7 +149,7 @@
 | `LOGS_DIR` | `logs` | Логи и отчёты |
 | `BACKUPS_DIR` | `backups` | Копии прогресса и базы сайта |
 | `TOKEN_FILE` | `data/token.json` | Файл токенов |
-| `VIDEO_QUALITY` | `720` | Качество видео (правила — 6.2) |
+| `VIDEO_QUALITY` | `best` | Качество видео (правила — 6.2) |
 | `MAX_MEDIA_MB` | `200` | Лимит размера изображения или вложения, МБ; `0` — без лимита |
 | `MAX_VIDEO_MB` | `0` | Лимит размера одного видео, МБ; `0` — без лимита |
 | `DOWNLOAD_WORKERS` | `3` | Параллельные загрузки медиафайлов, 1–8 |
@@ -430,7 +430,9 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
   - число `N` или `Np` (`720`, `720p`): ближайшее качество `≤ N`; если все качества `> N` — наименьшее из них;
   - `best` — максимальное; `worst` — минимальное;
   - качество в ответе API приводится к числу (`"720"` → `720`); нечисловые значения игнорируются.
-- Ранее загруженное видео другого качества не удаляется. Markdown и сайт ссылаются на файл, указанный в манифесте как текущий.
+- Одно видео — один файл, по умолчанию в максимальном качестве (`best`). Прежний файл того же шага и его запись в манифесте удаляются только после того, как новое видео загружено полностью (статус `downloaded`, размер совпал с манифестом). Новое видео не загрузилось — прежнее остаётся.
+- Если настройка качества не менялась, а Stepik убрал прежнее высокое качество, лучший локальный файл не удаляется.
+- Markdown и сайт ссылаются на файл, указанный в манифесте как текущий.
 - Если видео доступно только как поток (HLS/DASH, `.m3u8`, `.mpd`) или защищено DRM — не загружается, статус `unavailable`, причина `protected_stream`.
 
 ### 6.3. Нормализация URL
@@ -460,11 +462,12 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
 
 ### 7.1. Команды
 
-- `python main.py courses` — таблица в консоли (ID, название, категория, прогресс, статус копии). Файлы не создаются.
+- `python main.py courses` — курсы в консоли по группам (ID, категория, прогресс, статус копии, название). Файлы не создаются.
+- Группы по порядку: «Архив» (`is_archived`), «Пройдены» (пройдены все шаги), «Не начаты» (пройдено 0 шагов), «Прохожу» (остальные). Признак архива главнее прогресса. Внутри группы — по ID записи на курс, новые записи внизу.
 - `python main.py catalog` (синоним `check`) — создаёт файлы каталога в корне проекта:
-  - `COURSES.md` — Markdown-таблица;
+  - `COURSES.md` — отдельная Markdown-таблица на каждую группу;
   - `catalog.json` — те же данные, источник для сайта;
-  - `COURSES.html` — один самодостаточный файл (CSS и JS внутри, без внешних ссылок): сортировка по клику на заголовок, текстовый фильтр.
+  - `COURSES.html` — один самодостаточный файл (CSS и JS внутри, без внешних ссылок): колонка «Группа», сортировка по клику на заголовок, текстовый фильтр.
 
 ### 7.2. Поля для каждого курса
 
@@ -475,6 +478,7 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
 | Ссылка на Stepik | `url` (`https://stepik.org/course/<id>`) |
 | Категория | `category`: `enrolled` \| `teaching` |
 | Флаги | `is_favorite`, `is_pinned`, `is_archived` |
+| Группа и ID записи на курс | `group`: `archived` \| `passed` \| `not_started` \| `in_progress`; `enrollment_id` |
 | Авторы | `authors` (список `full_name`) |
 | Язык | `language` (если есть в API) |
 | Описание | `summary` (если есть в API; не длиннее 300 символов в Markdown/HTML) |
@@ -501,7 +505,7 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
 ### 7.4. Параметры
 
 - `--scope enrolled|teaching|all` (по умолчанию `all`).
-- `--sort id|title|category|progress|access|size|last_sync` (по умолчанию `title`), `--desc` — по убыванию.
+- `--sort group|id|title|category|progress|access|size|last_sync` (по умолчанию `group`), `--desc` — по убыванию.
 
 ---
 
@@ -527,7 +531,7 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
   2. создание или миграция схемы БД (9.5);
   3. перестройка поискового индекса для курсов, у которых изменился `manifest.json` с прошлой индексации;
   4. вывод адреса в консоль.
-- Сайт читает данные **только** из архива и `learning.db`. Запросы к Stepik API и любым внешним адресам запрещены.
+- Сайт читает данные **только** из архива и `learning.db`. Процесс сайта не обращается к Stepik API и внешним адресам. Команды со страницы `/tools` работают отдельными процессами (9.6).
 
 ### 9.2. Страницы
 
@@ -538,6 +542,7 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
 | `GET /course/{course_id}` | Оглавление: модули → уроки, отметки пройденных уроков, кнопка «Продолжить с места остановки» |
 | `GET /course/{course_id}/lesson/{lesson_id}` | Перенаправление на первый непройденный шаг урока (или первый шаг) |
 | `GET /course/{course_id}/lesson/{lesson_id}/step/{position}` | Шаг: боковая панель шагов урока, содержимое, «Назад/Далее» (через границы уроков), клавиши ← →, кнопка «Пройдено», заметка, ссылка «Открыть на Stepik» |
+| `GET /tools` | Страница «Команды» (9.6) |
 | `GET /search?q=` | Результаты полнотекстового поиска с фрагментом текста и ссылкой на шаг |
 | `GET /media/{course_id}/{path:path}` | Медиафайлы курса (9.4) |
 | `GET /static/...` | Статика сайта |
@@ -570,6 +575,9 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
 | `GET`/`PUT /api/answers/{step_id}` | `{"text": str}` |
 | `GET`/`PUT /api/video-position/{step_id}` | `{"seconds": float}` |
 | `PUT /api/last-viewed/{course_id}` | `{"step_id": int}` |
+| `POST /api/tools/run` | `{"command": str, "values": {...}}` — запуск команды (9.6) |
+| `GET /api/tools/job` | Состояние и вывод последней команды |
+| `POST /api/tools/stop` | Остановка текущей команды |
 
 - Схемы запросов и ответов — Pydantic-модели в `web/schemas.py`.
 - Несуществующий `course_id`/`step_id` → `404` с JSON `{"detail": "..."}`.
@@ -626,6 +634,16 @@ CREATE VIRTUAL TABLE steps_fts USING fts5(
 
 - Шаг считается пройденным на сайте, если `step_progress.passed = 1` **или** шаг пройден на Stepik по данным `/api/progresses` из последней синхронизации. Снять отметку можно только с локальной (Stepik-прогресс не меняется).
 - Если в окружении SQLite нет FTS5 — поиск работает через `LIKE` по таблице `steps_text` с теми же полями; выводится предупреждение в лог.
+
+### 9.6. Страница «Команды»
+
+- На странице есть все команды `main.py`, кроме `serve` (сайт уже запущен) и `check` (синоним `catalog`), а также поиск, карточка и план курса из `stepik_explorer.py`.
+- Запускаются только команды из списка `web/command_builder.py`. Лишние параметры и недопустимые значения → `422`. Текст, который начинается с дефиса, не может стать опцией. Файл для `import-progress` выбирается из `progress_*.json` в `BACKUPS_DIR`.
+- Запуск — списком аргументов без shell, интерпретатором сайта, рабочая папка — корень проекта.
+- Маршруты `/tools` и `/api/tools/*` отвечают, только если и адрес клиента, и `Host` локальные; иначе `403`. Для `POST` нужен заголовок `X-Requested-With: fetch`.
+- Одновременно выполняется одна команда; попытка запустить вторую → `409`. Текущую команду можно остановить.
+- В памяти хранятся последние 2000 строк вывода, секреты маскируются (14.2).
+- `backup`, `backup-all`, `sync`, `push-progress` и `import-progress` требуют подтверждения в браузере (с `--dry-run` — нет). У первых четырёх `--dry-run` включён по умолчанию. `plan` загружает уроки, только если отмечены оба флажка: `--with-lessons` и `--yes`.
 
 ---
 
@@ -741,11 +759,12 @@ CREATE VIRTUAL TABLE steps_fts USING fts5(
 
 ## 11. Синхронизация
 
+- Без терминала `sync` пишет результат только в лог и отчёт; с `--show-output` выводит его и в stdout (нужно странице «Команды»).
 - `sync` обрабатывает все курсы, у которых есть папка в `COURSES_DIR` (или курсы из `--course-id`).
 - Для каждого курса — алгоритм 10.2 по `update_date` каждого шага.
 - Новые модули, уроки, шаги загружаются.
 - Изменённый шаг: старый JSON копируется в `history/<step_id>/<update_date>.json`, затем записывается новый.
-- Удалять что-либо автоматически запрещено. Шаг или файл, исчезнувший из API, получает статус `removed_upstream`. Курс, с которого владелец отписан, получает в каталоге `backup_status = "outdated"` и `access_reason = "not_enrolled"`; файлы не трогаются.
+- Удалять что-либо автоматически запрещено, кроме видео прежнего качества (6.2). Шаг или файл, исчезнувший из API, получает статус `removed_upstream`. Курс, с которого владелец отписан, получает в каталоге `backup_status = "outdated"` и `access_reason = "not_enrolled"`; файлы не трогаются.
 - После синхронизации обновляются `COURSES.md`, `COURSES.html`, `catalog.json`. Поисковый индекс сайта обновляется при следующем запуске `serve` (9.1).
 
 ---
@@ -758,7 +777,13 @@ CREATE VIRTUAL TABLE steps_fts USING fts5(
 
 - `python main.py export-progress [--out <путь>]` — все таблицы `learning.db`, кроме поискового индекса, в JSON: `{"format": 1, "exported_at": "...", "tables": {"step_progress": [...], ...}}`. По умолчанию `<BACKUPS_DIR>/progress_<YYYYMMDD-HHMMSS>.json`.
 - `python main.py import-progress <файл>` — объединение по первичному ключу: запись из файла заменяет существующую, только если её `updated_at` позже; записи, которых нет в файле, не удаляются. Вывод: добавлено, обновлено, пропущено.
-- При каждом запуске `serve` — копия `learning.db` через `sqlite3` backup API в `<BACKUPS_DIR>/learning_<YYYYMMDD-HHMMSS>.db`; хранится `DB_BACKUPS_KEEP` последних копий. Удаление старых копий в `BACKUPS_DIR` — единственное разрешённое удаление файлов программой.
+- При каждом запуске `serve` — копия `learning.db` через `sqlite3` backup API в `<BACKUPS_DIR>/learning_<YYYYMMDD-HHMMSS>.db`; хранится `DB_BACKUPS_KEEP` последних копий. Все разрешённые удаления файлов — раздел 18, п. 4.
+
+**Отправка офлайн-прогресса на Stepik**
+
+- `python main.py push-progress [--course-id ID ...] [--dry-run]` — `POST /api/views` для шагов `text` и `video`, отмеченных «Пройдено» на сайте и не пройденных на Stepik по данным последней синхронизации.
+- `assignment` шага берётся из `/api/units` и `/api/assignments`. Манифест сохраняется после каждого отправленного шага.
+- Задания не отправляются: выводятся ссылки на них. `--dry-run` не обращается к Stepik.
 
 **Просмотр `.ipynb` на сайте**
 
@@ -801,12 +826,13 @@ python main.py catalog         [--scope ...] [--sort ...] [--desc]      # син
 python main.py info            --course-id ID
 python main.py backup          --course-id ID [--course-id ID ...] [опции загрузки]
 python main.py backup-all      [--scope ...] [опции загрузки]
-python main.py sync            [--course-id ID ...] [опции загрузки]
+python main.py sync            [--course-id ID ...] [--show-output] [опции загрузки]
 python main.py status          [--course-id ID ...]
 python main.py verify          [--course-id ID ...] [--fix] [--rebuild-manifest]
 python main.py serve           [--host ...] [--port ...] [--dev]
 python main.py export-progress [--out <путь>]
 python main.py import-progress <файл>
+python main.py push-progress   [--course-id ID ...] [--dry-run]
 ```
 
 ### 13.2. Опции загрузки (`backup`, `backup-all`, `sync`)
@@ -845,6 +871,25 @@ python main.py import-progress <файл>
 | `4` | Недостаточно места на диске |
 | `5` | Остановка S3: требуется подтверждение объёма (`--yes`) |
 | `130` | Прервано пользователем |
+
+### 13.5. Обозреватель Stepik
+
+```
+python stepik_explorer.py                # меню (нужен терминал)
+python stepik_explorer.py my             [--scope ...]
+python stepik_explorer.py search         <запрос> [--limit 1–100]
+python stepik_explorer.py info           --course-id ID
+python stepik_explorer.py plan           --course-id ID [--with-lessons [--yes]]
+```
+
+- К Stepik отправляются только запросы на чтение. На курсы программа не записывается.
+- Поиск — `GET /api/courses?search=<запрос>&is_public=true`, не больше 5 страниц.
+- В плане открытые уроки отмечены «+». Открытый урок — тот, у которого API вернул непустой список `steps`.
+- `--with-lessons` показывает оценку загрузки. Вместе с `--yes` выполняется обычная `backup --yes`: в архив попадает структура курса и содержимое открытых уроков. Для курса с полным доступом это весь курс.
+
+### 13.6. Коды выхода обозревателя
+
+Те же, что в 13.4. `--yes` без `--with-lessons`, неверный `--limit` и меню без терминала → `2`.
 
 ---
 
@@ -1033,7 +1078,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 load_dotenv(PROJECT_ROOT / '.env')
 
 COURSES_DIR = resolve_project_path(read_env_str('COURSES_DIR', 'courses'))
-VIDEO_QUALITY = read_env_str('VIDEO_QUALITY', '720')
+VIDEO_QUALITY = read_env_str('VIDEO_QUALITY', 'best')
 DOWNLOAD_WORKERS = read_env_int('DOWNLOAD_WORKERS', default=3, min_value=1, max_value=8)
 ```
 
@@ -1273,16 +1318,17 @@ desktop.ini
 - Сайт по умолчанию только на `127.0.0.1`; авторизации на сайте нет — это фиксируется в README.
 - Содержимое курсов не публикуется: не попадает в Git, CI, артефакты, внешние сервисы.
 - Код из заданий и ячейки `.ipynb` на компьютере не выполняются.
-- К Stepik отправляются только `GET`-запросы к API и запросы к OAuth token/authorize endpoints.
+- К Stepik отправляются только запросы на чтение, запросы к OAuth token/authorize endpoints и `POST /api/views` из `push-progress`.
+- Команды со страницы `/tools` запускаются только с этого компьютера (9.6).
 
 ---
 
 ## 18. Запреты (главнее всех остальных требований)
 
 1. Обходить DRM, платные ограничения, авторизационные ограничения, защиту видео; скачивать потоковое видео (HLS/DASH).
-2. Отправлять на Stepik `POST`, `PUT`, `PATCH`, `DELETE`, кроме запросов к OAuth token endpoint.
-3. Создавать попытки, отправлять решения, менять прогресс, записываться на курсы.
-4. Удалять файлы: исходные, загруженные, существующие файлы проекта. Единственное исключение — ротация копий в `BACKUPS_DIR` (12.1) и `.part`/`.tmp`-файлы, заменённые через `os.replace`.
+2. Отправлять на Stepik `POST`, `PUT`, `PATCH`, `DELETE`, кроме запросов к OAuth token endpoint и `POST /api/views` в `push-progress` (только шаги `text` и `video`).
+3. Создавать попытки, отправлять решения, записываться на курсы, менять прогресс иначе, чем через `push-progress`.
+4. Удалять файлы: исходные, загруженные, существующие файлы проекта. Исключения: ротация копий в `BACKUPS_DIR` (12.1); `.part`/`.tmp`-файлы, заменённые через `os.replace`; видео прежнего качества того же шага после успешной загрузки нового (6.2, решение от 2026-12-01).
 5. Добавлять в Git секреты и материалы курсов.
 6. Переписывать историю Git, добавлять remote, выполнять `push` без согласия владельца.
 7. Выполнять код из заданий и ноутбуков на компьютере.
@@ -1323,6 +1369,9 @@ desktop.ini
 ```
 <корень проекта>/
 ├── main.py                  # CLI (argparse)
+├── commands.py              # команды каталога, загрузки, проверки и сайта
+├── progress_commands.py     # экспорт, импорт и отправка прогресса
+├── stepik_explorer.py       # обозреватель Stepik (13.5)
 ├── config.py                # константы настроек из .env, PROJECT_ROOT
 ├── auth.py                  # OAuth2, автоопределение grant, токены
 ├── api_client.py            # HTTP, retry, лимит частоты, пагинация, батчи
@@ -1332,6 +1381,8 @@ desktop.ini
 │   ├── structure_service.py # модули, юниты, уроки, шаги
 │   ├── media_service.py     # поиск ссылок, загрузка, видео, субтитры
 │   ├── submission_service.py
+│   ├── push_service.py      # отправка просмотров на Stepik
+│   ├── explore_service.py   # поиск и план курса
 │   └── sync_service.py      # backup, backup-all, sync, verify
 ├── storage/
 │   ├── json_storage.py
@@ -1339,16 +1390,20 @@ desktop.ini
 ├── exporters/
 │   ├── __init__.py          # EXPORT_VERSION
 │   ├── markdown.py
+│   ├── course_groups.py     # группы курсов
 │   └── catalog.py           # COURSES.md, COURSES.html, catalog.json
 ├── web/
 │   ├── app.py               # FastAPI-приложение
 │   ├── db.py                # схема, миграции, бэкап
 │   ├── schemas.py           # Pydantic-модели
 │   ├── notebook.py          # просмотр .ipynb
+│   ├── command_builder.py   # список команд и проверка параметров
+│   ├── jobs.py              # запуск одной команды
 │   ├── routes/
 │   │   ├── pages.py
 │   │   ├── api.py
-│   │   └── media.py
+│   │   ├── media.py
+│   │   └── tools.py         # страница «Команды»
 │   ├── templates/
 │   └── static/
 │       ├── css/
@@ -1416,7 +1471,7 @@ desktop.ini
 Задача принята, если выполнены **все** пункты:
 
 1. `pytest` — все тесты проходят; `ruff check`, `ruff format --check`, `mypy` — без ошибок; все модули соответствуют разделу 15 (чек-лист 15.13).
-2. Все команды 13.1 работают и возвращают коды выхода 13.4.
+2. Все команды 13.1 и 13.5 работают и возвращают коды выхода 13.4; страница «Команды» соответствует 9.6.
 3. Для всех доступных курсов создан архив по структуре раздела 5; `verify` не находит проблем.
 4. Повторный `backup` и `sync` по неизменённому курсу: `files.downloaded = 0`, ни одного запроса к медиафайлам.
 5. Каталог содержит все курсы обеих категорий с полями 7.2.
@@ -1446,3 +1501,27 @@ desktop.ini
 11. Результат этапа 19 (повторный `backup`).
 12. Содержимое `docs/DECISIONS.md` — кратко.
 13. Команды: полная резервная копия, синхронизация, запуск сайта, доступ с телефона.
+
+---
+
+## 24. Состояние работы
+
+На 2026-12-01.
+
+### 24.1. Сделано
+
+- Резервное копирование, синхронизация, каталог, проверка файлов, сайт, экспорт и импорт прогресса (теги `v0.1.0`–`v0.3.0`).
+- `push-progress`, группы курсов, `sync --show-output`, одно видео — один файл, качество `best` по умолчанию.
+- Обозреватель `stepik_explorer.py` и страница сайта «Команды».
+- Поля API для поиска, плана курса 137235 (25 модулей, 174 урока, 12 открытых) и `assignments` проверены GET-запросами.
+
+### 24.2. Осталось
+
+1. Обновить файлы каталога: `python main.py catalog`.
+2. Загрузить курсы 125248 и 137235: в этой копии проекта их архивов нет.
+3. Проверить реальную отправку `push-progress`: в этой версии проверены только тесты с подменой HTTP и `--dry-run`.
+4. Открыть страницу «Команды» в браузере: проверены её HTTP-маршруты, но не работа кнопок.
+5. Оценить объём всех курсов (`backup-all --dry-run`, этап 17).
+6. Пройти чек-лист 15.13 по всем модулям (этап 16).
+7. Загрузить все курсы и выполнить `verify` (этап 22), затем итоговый отчёт и тег `v1.0.0` (этап 23).
+8. Перевыпустить ключ Stepik: в истории ветки `development` есть файл токена `.auth/token.json` (остановка S4).

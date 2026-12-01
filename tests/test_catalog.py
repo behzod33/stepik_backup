@@ -8,6 +8,7 @@ from typing import Any
 from api_client import ApiClient
 from core.course_service import ACCESS_AVAILABLE, ACCESS_PARTIAL, ACCESS_UNAVAILABLE, check_remote_access
 from exporters.catalog import build_catalog_rows, sort_rows, write_catalog
+from exporters.course_groups import split_by_group
 from tests.conftest import FakeStepik, run_backup
 
 
@@ -84,3 +85,43 @@ def test_catalog_files_and_html_without_external_resources(
     assert not re.search(r'<(script|link|img)[^>]+(src|href)="https?://', page)
     data = json.loads((tmp_path / 'catalog.json').read_text(encoding='utf-8'))
     assert data['summary']['total'] == 1 and data['courses'][0]['backup_status'] == 'none'
+
+
+def make_group_row(course_id: int, enrollment_id: int, passed: int, is_archived: bool = False) -> dict[str, Any]:
+    """Строка каталога для проверки групп: 10 шагов в курсе."""
+    row = make_row(course_id, f'Курс {course_id}', percent=passed * 10, access='available', size=0)
+    row['progress'] = {'n_steps': 10, 'n_steps_passed': passed, 'percent': passed * 10}
+    return {**row, 'is_archived': is_archived, 'enrollment_id': enrollment_id}
+
+
+def test_courses_are_grouped_and_new_enrollments_are_last() -> None:
+    """Порядок групп: Архив, Пройдены, Не начаты, Прохожу; внутри группы новые записи — внизу."""
+    rows = [
+        make_group_row(1, enrollment_id=50, passed=5),
+        make_group_row(2, enrollment_id=20, passed=3),
+        make_group_row(3, enrollment_id=30, passed=0),
+        make_group_row(4, enrollment_id=40, passed=10),
+        make_group_row(5, enrollment_id=10, passed=10, is_archived=True),
+    ]
+
+    groups = split_by_group(sort_rows(rows, 'group', False))
+
+    assert [(group, [row['id'] for row in group_rows]) for group, group_rows in groups] == [
+        ('archived', [5]),
+        ('passed', [4]),
+        ('not_started', [3]),
+        ('in_progress', [2, 1]),
+    ]
+
+
+def test_catalog_files_show_groups(client: ApiClient, courses_dir: Path, tmp_path: Path) -> None:
+    """COURSES.md — таблица на группу, COURSES.html — колонка «Группа», catalog.json — поле group."""
+    rows = build_catalog_rows(client, 'all', courses_dir, tmp_path)
+
+    write_catalog(rows, tmp_path, 'group', False)
+
+    assert '## Прохожу (1)' in (tmp_path / 'COURSES.md').read_text(encoding='utf-8')
+    page = (tmp_path / 'COURSES.html').read_text(encoding='utf-8')
+    assert '>Группа</th>' in page and '>Прохожу</td>' in page
+    data = json.loads((tmp_path / 'catalog.json').read_text(encoding='utf-8'))
+    assert data['courses'][0]['group'] == 'in_progress'

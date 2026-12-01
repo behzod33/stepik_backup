@@ -3,7 +3,6 @@
 import argparse
 import logging
 import shutil
-import time
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +23,18 @@ from core.sync_service import (
     prepare_course,
 )
 from core.verify_service import fix_course, rebuild_manifest, verify_course
-from exporters.catalog import apply_local_state, build_catalog_rows, build_row, refresh_catalog_locally, write_catalog
+from exporters.catalog import (
+    apply_local_state,
+    build_catalog_rows,
+    build_row,
+    refresh_catalog_locally,
+    sort_rows,
+    write_catalog,
+)
+from exporters.course_groups import GROUP_TITLES, split_by_group
 from reports import add_course_result, add_error, finish_report, new_run_report, print_backup_summary, print_course_line
 from storage.manifest import count_file_statuses, load_manifest, save_manifest
-from utils import read_json, say, write_json_atomic
+from utils import make_stamp, read_json, say
 
 logger = logging.getLogger(__name__)
 
@@ -53,18 +60,23 @@ def cmd_auth(args: argparse.Namespace) -> int:
 
 
 def cmd_courses(args: argparse.Namespace) -> int:
-    """Таблица курсов в консоли: ID, название, категория, прогресс, статус копии."""
+    """Курсы в консоли по группам: ID, категория, прогресс, статус копии, название."""
     client = make_client()
     infos = fetch_available_courses(client, args.scope)
     progresses = fetch_progresses(client, [str(info.course.get('progress') or '') for info in infos])
-    say(f'Курсов: {len(infos)} (категория: {args.scope})')
+    rows = []
     for info in infos:
         row = build_row(info, progresses.get(str(info.course.get('progress') or ''), {}), {})
         apply_local_state(row, config.COURSES_DIR, config.CATALOG_DIR)
-        say(
-            f'{row["id"]:>8}  {row["category"]:<9} {row["progress"]["percent"]:>3}%  {row["backup_status"]:<10} '
-            f'{row["title"]}'
-        )
+        rows.append(row)
+    say(f'Курсов: {len(rows)} (категория: {args.scope})')
+    for group, group_rows in split_by_group(sort_rows(rows, 'group', False)):
+        say(f'\n{GROUP_TITLES[group]} ({len(group_rows)})')
+        for row in group_rows:
+            say(
+                f'{row["id"]:>8}  {row["category"]:<9} {row["progress"]["percent"]:>3}%  {row["backup_status"]:<10} '
+                f'{row["title"]}'
+            )
     return EXIT_OK
 
 
@@ -254,7 +266,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if tracked:
         say(f'ВНИМАНИЕ: Git отслеживает {len(tracked)} файл(ов) курсов или локального состояния, например {tracked[0]}')
         say('Убрать из индекса без удаления с диска: git rm -r --cached <путь>')
-    for course_dir in _local_course_dirs(args.course_id):
+    for course_dir in find_local_course_dirs(args.course_id):
         manifest = load_manifest(course_dir)
         if manifest is None:
             say(f'{course_dir.name}: манифест отсутствует или повреждён (python main.py verify --rebuild-manifest)')
@@ -274,7 +286,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     report = new_run_report('verify', {'fix': args.fix, 'rebuild_manifest': args.rebuild_manifest})
     client = make_client() if args.fix else None
     problems = 0
-    for course_dir in _local_course_dirs(args.course_id):
+    for course_dir in find_local_course_dirs(args.course_id):
         course_id = int(course_dir.name.split('_', 1)[0])
         if args.rebuild_manifest:
             _rebuild_with_backup(course_dir, course_id)
@@ -314,33 +326,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_export_progress(args: argparse.Namespace) -> int:
-    """Экспорт прогресса, заметок, ответов и позиций сайта в JSON."""
-    from web.db import export_progress  # noqa: PLC0415 - модуль сайта нужен только этой команде
-
-    out_path = Path(args.out) if args.out else config.BACKUPS_DIR / f'progress_{_stamp()}.json'
-    write_json_atomic(out_path, export_progress(config.DATA_DIR / 'learning.db'))
-    say(f'Прогресс сохранён: {out_path}')
-    return EXIT_OK
-
-
-def cmd_import_progress(args: argparse.Namespace) -> int:
-    """Импорт прогресса с объединением по updated_at."""
-    from web.db import import_progress  # noqa: PLC0415 - модуль сайта нужен только этой команде
-
-    data = read_json(Path(args.file), default=None)
-    if not isinstance(data, dict):
-        say(f'Не удалось прочитать JSON: {args.file}')
-        return EXIT_USAGE
-    counts = import_progress(config.DATA_DIR / 'learning.db', data)
-    say(f'Добавлено {counts["added"]}, обновлено {counts["updated"]}, пропущено {counts["skipped"]}')
-    return EXIT_OK
-
-
 def _rebuild_with_backup(course_dir: Path, course_id: int) -> None:
     manifest_path = course_dir / 'manifest.json'
     if manifest_path.is_file():
-        manifest_path.replace(course_dir / f'manifest.json.broken-{_stamp()}')
+        manifest_path.replace(course_dir / f'manifest.json.broken-{make_stamp()}')
     rebuilt = rebuild_manifest(course_dir, course_id)
     save_manifest(course_dir, rebuilt)
     say(
@@ -349,7 +338,8 @@ def _rebuild_with_backup(course_dir: Path, course_id: int) -> None:
     )
 
 
-def _local_course_dirs(course_ids: list[int] | None) -> list[Path]:
+def find_local_course_dirs(course_ids: list[int] | None) -> list[Path]:
+    """Папки загруженных курсов (все или с указанными ID)."""
     if not config.COURSES_DIR.is_dir():
         return []
     result = []
@@ -363,7 +353,3 @@ def _local_course_dirs(course_ids: list[int] | None) -> list[Path]:
 def _catalog_and_data_paths() -> list[Path]:
     catalog_files = [config.CATALOG_DIR / name for name in ('COURSES.md', 'COURSES.html', 'catalog.json')]
     return [config.COURSES_DIR, config.DATA_DIR, config.LOGS_DIR, config.BACKUPS_DIR, *catalog_files]
-
-
-def _stamp() -> str:
-    return time.strftime('%Y%m%d-%H%M%S')

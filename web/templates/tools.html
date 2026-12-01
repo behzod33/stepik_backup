@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Команды{% endblock %}
+{% block content %}
+<h1>Команды</h1>
+<p class="muted">Одновременно выполняется одна команда. Команды, которым нужен Stepik, работают только с интернетом.</p>
+<section class="job">
+  <div class="job-head">
+    <strong id="job-status" role="status">Команды ещё не запускались</strong>
+    <button type="button" class="btn" id="job-stop" hidden>Остановить</button>
+  </div>
+  <pre id="job-output" class="nohighlight" tabindex="0" aria-label="Вывод команды"></pre>
+</section>
+<div class="tools">
+{% for command in commands %}
+  <form class="tool" data-command="{{ command.key }}" data-title="{{ command.title }}" data-confirm="{{ command.confirm }}">
+    <h2>{{ command.title }}</h2>
+    {% for param in command.params %}
+      {% if param.kind == 'flag' %}
+      <label class="tool-flag"><input type="checkbox" name="{{ param.name }}" {% if param.is_checked %}checked{% endif %}> {{ param.label }}</label>
+      {% elif param.kind in ('choice', 'progress_file') %}
+      {% set options = param.choices if param.kind == 'choice' else progress_files %}
+      <label>{{ param.label }}
+        <select name="{{ param.name }}" {% if param.is_required %}required{% endif %}>
+          <option value="">{{ 'выберите файл' if param.is_required else 'по умолчанию' }}</option>
+          {% for option in options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
+        </select>
+      </label>
+      {% else %}
+      <label>{{ param.label }}
+        <input type="text" name="{{ param.name }}" maxlength="200" {% if param.is_required %}required{% endif %}>
+      </label>
+      {% endif %}
+    {% endfor %}
+    <button type="submit" class="btn">Запустить</button>
+  </form>
+{% endfor %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/tools.js"></script>{% endblock %}

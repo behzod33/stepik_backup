@@ -20,13 +20,15 @@ from core.course_service import (
     fetch_available_courses,
     fetch_progresses,
 )
+from exporters.course_groups import GROUP_ORDER, GROUP_TITLES, get_course_group, get_group_sort_key, split_by_group
 from storage.manifest import NEEDS_DOWNLOAD, FileStatus, get_file_status, load_manifest
 from utils import read_json, relative_posix, write_json_atomic, write_text_atomic
 
 # короткие ответы вида «file.py» BeautifulSoup принимает за путь и предупреждает — это ложное срабатывание
 warnings.filterwarnings('ignore', category=MarkupResemblesLocatorWarning)
 
-SORT_KEYS = ('id', 'title', 'category', 'progress', 'access', 'size', 'last_sync')
+DEFAULT_SORT = 'group'
+SORT_KEYS = ('group', 'id', 'title', 'category', 'progress', 'access', 'size', 'last_sync')
 SUMMARY_MAX_LENGTH = 300
 ACCESS_ORDER = {'available': 0, 'partial': 1, 'unavailable': 2}
 BYTES_PER_MB = 1024 * 1024
@@ -58,7 +60,7 @@ def build_row(info: CourseInfo, progress: dict[str, Any], authors: dict[int, str
     course = info.course
     n_steps = int(progress.get('n_steps') or 0)
     n_passed = int(progress.get('n_steps_passed') or 0)
-    return {
+    row = {
         'id': course.get('id'),
         'title': (course.get('title') or '').strip(),
         'url': f'https://stepik.org/course/{course.get("id")}',
@@ -66,9 +68,10 @@ def build_row(info: CourseInfo, progress: dict[str, Any], authors: dict[int, str
         'is_favorite': info.is_favorite,
         'is_pinned': info.is_pinned,
         'is_archived': info.is_archived,
+        'enrollment_id': info.enrollment_id,
         'authors': [authors[author] for author in course.get('authors') or [] if author in authors],
         'language': course.get('language'),
-        'summary': _plain_text(course.get('summary')),
+        'summary': to_plain_text(course.get('summary')),
         'n_sections': len(course.get('sections') or []),
         'n_lessons': int(course.get('lessons_count') or 0),
         'n_steps': n_steps,
@@ -86,6 +89,8 @@ def build_row(info: CourseInfo, progress: dict[str, Any], authors: dict[int, str
         'size_bytes': 0,
         'local_readme': None,
     }
+    row['group'] = get_course_group(row)
+    return row
 
 
 def apply_local_state(row: dict[str, Any], courses_dir: Path, catalog_dir: Path) -> None:
@@ -138,6 +143,7 @@ def build_not_enrolled_rows(rows: list[dict[str, Any]], courses_dir: Path, catal
 def sort_rows(rows: list[dict[str, Any]], key: str, descending: bool) -> list[dict[str, Any]]:
     """Сортировка каталога по полю из SORT_KEYS."""
     sort_values = {
+        'group': get_group_sort_key,
         'id': lambda row: row['id'],
         'title': lambda row: row['title'].lower(),
         'category': lambda row: (row['category'], row['title'].lower()),
@@ -180,24 +186,34 @@ def refresh_catalog_locally(catalog_dir: Path, courses_dir: Path) -> bool:
     if not is_current_format:
         return False
     for row in data['courses']:
+        # в каталоге, созданном до появления групп, поля group нет
+        row['group'] = get_course_group(row)
         apply_local_state(row, courses_dir, catalog_dir)
     # каталог прежнего формата (до ТЗ) хранил sort списком — тогда сортировка по умолчанию
     raw_sort = data.get('sort')
     sort: dict[str, Any] = raw_sort if isinstance(raw_sort, dict) else {}
-    sort_key = str(sort.get('key')) if sort.get('key') in SORT_KEYS else 'title'
+    sort_key = str(sort.get('key')) if sort.get('key') in SORT_KEYS else DEFAULT_SORT
     write_catalog(data['courses'], catalog_dir, sort_key, bool(sort.get('descending')))
     return True
 
 
 def render_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
-    """COURSES.md: сводка и таблица курсов."""
+    """COURSES.md: сводка и отдельная таблица для каждой группы курсов."""
     lines = [
         '# Курсы Stepik',
         '',
         f'- Всего курсов: {summary["total"]}; загружено: {summary["downloaded"]}; полностью доступно: '
         f'{summary["available"]}',
         f'- Объём архива: {summary["size_bytes"] / BYTES_PER_MB:.1f} МБ; сформировано: {summary["generated_at"]}',
-        '',
+    ]
+    for group, group_rows in split_by_group(rows):
+        lines.extend(['', f'## {GROUP_TITLES[group]} ({len(group_rows)})', ''])
+        lines.extend(_markdown_table(group_rows))
+    return '\n'.join(lines) + '\n'
+
+
+def _markdown_table(rows: list[dict[str, Any]]) -> list[str]:
+    lines = [
         '| ID | Курс | Категория | Авторы | Уроков | Шагов | Видео | Прогресс | Доступ | Копия | Синхронизация | МБ |',
         '|---:|---|---|---|---:|---:|---:|---:|---|---|---|---:|',
     ]
@@ -211,7 +227,7 @@ def render_markdown(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
             f'| {row["progress"]["percent"]}% | {row["access"] or "—"} {row["access_reason"] or ""} '
             f'| {row["backup_status"]} | {(row["last_sync"] or "—")[:16]} | {row["size_bytes"] / BYTES_PER_MB:.1f} |',
         )
-    return '\n'.join(lines) + '\n'
+    return lines
 
 
 def render_html(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
@@ -226,11 +242,13 @@ def render_html(rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
 
 def _html_row(row: dict[str, Any]) -> str:
     escape = html.escape
+    group = get_course_group(row)
     local = f' · <a href="{escape(row["local_readme"])}">локально</a>' if row['local_readme'] else ''
     cells = [
         f'<td class="n">{row["id"]}</td>',
         f'<td><a '
         f'href="{escape(row["url"])}">{escape(row["title"])}</a>{local}<br><small>{escape(row["summary"])}</small></td>',
+        f'<td data-v="{GROUP_ORDER.index(group)}">{GROUP_TITLES[group]}</td>',
         f'<td>{escape(row["category"])}</td>',
         f'<td>{escape(", ".join(row["authors"]))}</td>',
         f'<td class="n">{row["n_lessons"]}</td>',
@@ -244,7 +262,8 @@ def _html_row(row: dict[str, Any]) -> str:
     return f'<tr>{"".join(cells)}</tr>'
 
 
-def _plain_text(value: Any) -> str:
+def to_plain_text(value: Any) -> str:
+    """Текст без HTML в одну строку, не длиннее SUMMARY_MAX_LENGTH."""
     text = ' '.join(BeautifulSoup(str(value or ''), 'html.parser').get_text(' ').split())
     if len(text) <= SUMMARY_MAX_LENGTH:
         return text
@@ -274,9 +293,9 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}tr:hover td{background:v
 <h1>Курсы Stepik</h1><div class="meta">__SUMMARY__</div>
 <input id="q" type="search" placeholder="Фильтр: название, автор, статус…">
 <div class="wrap"><table id="t"><thead><tr>
-<th data-type="n">ID</th><th>Курс</th><th>Категория</th><th>Авторы</th><th data-type="n">Уроков</th>
-<th data-type="n">Шагов</th><th data-type="n">Прогресс</th><th data-type="n">Доступ</th><th>Копия</th>
-<th>Синхронизация</th><th data-type="n">МБ</th></tr></thead><tbody>
+<th data-type="n">ID</th><th>Курс</th><th data-type="n">Группа</th><th>Категория</th><th>Авторы</th>
+<th data-type="n">Уроков</th><th data-type="n">Шагов</th><th data-type="n">Прогресс</th><th data-type="n">Доступ</th>
+<th>Копия</th><th>Синхронизация</th><th data-type="n">МБ</th></tr></thead><tbody>
 __ROWS__
 </tbody></table></div>
 <script>

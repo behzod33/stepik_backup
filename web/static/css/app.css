@@ -158,3 +158,19 @@ h4 { font-size: .95rem; margin: 1em 0 .3em; }
   .video-tools { flex-wrap: wrap; }
   h1 { font-size: 1.35rem; }
 }
+
+.brand { display: inline-flex; align-items: center; gap: 6px; }
+.brand-logo { height: 22px; width: auto; display: block; }
+:root[data-theme="dark"] .brand-logo { filter: brightness(0) invert(1); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .brand-logo { filter: brightness(0) invert(1); } }
+
+.job-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 44px; }
+#job-output { min-height: 120px; max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; }
+.tool { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.tool h2 { margin: 0; }
+.tool label { width: 100%; }
+.tool input[type="text"] { width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--fg); font: inherit; }
+.tool button:disabled { opacity: .5; cursor: default; }

@@ -106,7 +106,7 @@
 
   <section class="mine">
     <label class="done-toggle"><input type="checkbox" id="passed" {% if step.local_passed %}checked{% endif %}> Пройдено</label>
-    {% if step.stepik_passed %}<span class="badge">✓ пройден на Stepik</span>{% endif %}
+    {% if step.stepik_passed %}<span class="badge">✓ пройден на Stepik</span>{% elif step.local_passed %}<span class="small muted">Отправить на Stepik: <code>python main.py push-progress</code>{% if step.type not in ('text', 'video') %} — задание решите на Stepik{% endif %}</span>{% endif %}
     <label for="answer" class="note-label">Мой ответ</label>
     <textarea id="answer" rows="4" maxlength="100000" data-api="/api/answers/{{ step.step_id }}" placeholder="Сохраняется в learning.db; ответ не проверяется">{{ step.answer }}</textarea>
     <label for="note" class="note-label">Заметка</label>

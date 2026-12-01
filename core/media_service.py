@@ -24,7 +24,7 @@ from storage.manifest import (
     set_file_record,
     update_file_status,
 )
-from utils import is_interactive, normalize_url, sha256_file
+from utils import is_interactive, normalize_url, replace_file, sha256_file
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +168,7 @@ def download_file(client: ApiClient, task: MediaTask, course_dir: Path) -> FileR
     if expected_size is not None and actual_size != expected_size:
         raise IncompleteError(f'получено {actual_size} из {expected_size} байт')
     record = _build_record(task, part_path, response.headers)
-    os.replace(part_path, target)
+    replace_file(part_path, target)
     return record
 
 

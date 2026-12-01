@@ -17,7 +17,7 @@ from core.archive_writer import (
     write_syllabus_and_readme,
 )
 from core.course_service import fetch_author_names, fetch_progresses
-from core.media_links import MediaTask
+from core.media_links import KIND_VIDEO, MediaTask
 from core.media_plan import plan_course_media
 from core.media_service import (
     DownloadSummary,
@@ -135,6 +135,7 @@ def execute_plan(client: ApiClient, plan: CoursePlan, options: BackupOptions, us
     _save_changed_steps(client, plan, options, user_id)
     summary = _download_media(client, plan, options)
     _mark_current_videos(plan)
+    _remove_replaced_videos(plan, options)
     _mark_removed_upstream(plan)
     _finish_manifest(plan, options)
     syllabus = build_syllabus(plan.structure, plan.steps)
@@ -251,13 +252,60 @@ def _download_media(client: ApiClient, plan: CoursePlan, options: BackupOptions)
 
 
 def _mark_current_videos(plan: CoursePlan) -> None:
-    # видео другого качества не удаляется, но «текущим» считается только выбранное (раздел 6.2)
+    # «текущим» считается только видео выбранного качества (раздел 6.2)
     chosen = {task.relative_path for task in plan.tasks if task.kind == 'video'}
     chosen_steps = {step_id for task in plan.tasks if task.kind == 'video' for step_id in task.step_ids}
     for relative_path, record in plan.manifest['files'].items():
         is_video_of_chosen_step = record.get('kind') == 'video' and set(record.get('step_ids', [])) & chosen_steps
         if is_video_of_chosen_step:
             record['is_current'] = relative_path in chosen
+
+
+def _remove_replaced_videos(plan: CoursePlan, options: BackupOptions) -> None:
+    """Удаляет видео прежнего качества, если новое видео того же шага загружено полностью (раздел 6.2)."""
+    previous_quality = plan.manifest.get('options', {}).get('video_quality')
+    is_setting_changed = previous_quality is not None and previous_quality != options.video_quality
+    for task in plan.tasks:
+        new_record = plan.manifest['files'].get(task.relative_path, {})
+        is_ready = task.kind == KIND_VIDEO and _is_complete_on_disk(plan.course_dir / task.relative_path, new_record)
+        if not is_ready:
+            continue
+        for old_path in _find_old_videos(plan.manifest, task):
+            old_quality = plan.manifest['files'][old_path].get('quality') or 0
+            # Stepik может убрать высокое качество; при прежней настройке лучший файл остаётся
+            is_replaceable = is_setting_changed or 0 < old_quality < (task.quality or 0)
+            if is_replaceable:
+                _remove_video(plan, old_path)
+
+
+def _is_complete_on_disk(path: Path, record: dict[str, Any]) -> bool:
+    is_downloaded = record.get('status') == FileStatus.DOWNLOADED
+    return is_downloaded and path.is_file() and path.stat().st_size == record.get('size')
+
+
+def _find_old_videos(manifest: dict[str, Any], task: MediaTask) -> list[str]:
+    return [
+        relative_path
+        for relative_path, record in manifest['files'].items()
+        if _is_other_video_of_step(relative_path, record, task)
+    ]
+
+
+def _is_other_video_of_step(relative_path: str, record: dict[str, Any], task: MediaTask) -> bool:
+    is_same_step = record.get('kind') == KIND_VIDEO and record.get('step_ids') == task.step_ids
+    return is_same_step and relative_path != task.relative_path
+
+
+def _remove_video(plan: CoursePlan, relative_path: str) -> None:
+    try:
+        (plan.course_dir / relative_path).unlink(missing_ok=True)
+    except OSError as error:
+        # в Windows файл может быть открыт в плеере: запись остаётся, архив не повреждён
+        logger.warning('Видео прежнего качества не удалено: %s — %s', relative_path, error)
+        return
+    del plan.manifest['files'][relative_path]
+    save_manifest(plan.course_dir, plan.manifest)
+    logger.info('Удалено видео прежнего качества (новое загружено): %s', relative_path)
 
 
 def _mark_removed_upstream(plan: CoursePlan) -> None:

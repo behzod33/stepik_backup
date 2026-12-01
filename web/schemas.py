@@ -241,3 +241,10 @@ class SearchHitOut(BaseModel):
     position: int
     snippet: str
     url: str
+
+
+class ToolRunRequest(BaseModel):
+    """Запуск команды со страницы «Команды»."""
+
+    command: str
+    values: dict[str, str | bool] = Field(default_factory=dict)

@@ -80,7 +80,13 @@ class FakeSession(requests.Session):
             query += [(key, str(value)) for key, value in params.items()]
         elif params:
             query += [(key, str(value)) for key, value in params]
-        call = {'method': method, 'url': url.split('?')[0], 'query': query, 'headers': kwargs.get('headers') or {}}
+        call = {
+            'method': method,
+            'url': url.split('?')[0],
+            'query': query,
+            'headers': kwargs.get('headers') or {},
+            'json': kwargs.get('json'),
+        }
         self.calls.append(call)
         return self.handler(call)
 
@@ -95,6 +101,7 @@ class FakeStepik:
         self.denied_urls: set[str] = set()
         self.truncate_once: dict[str, int] = {}
         self.ignore_range = False
+        self.posted: list[dict[str, Any]] = []
         self.session = FakeSession(self.handle)
 
     def media_downloads(self) -> list[dict[str, Any]]:
@@ -134,6 +141,9 @@ class FakeStepik:
 
     def _api_response(self, call: dict[str, Any]) -> FakeResponse:
         path = urlparse(call['url']).path.removeprefix('/api/').strip('/')
+        if call['method'] == 'POST':
+            self.posted.append({'path': path, 'json': call.get('json')})
+            return FakeResponse(201, {'views': [call.get('json', {}).get('view', {})]})
         query = dict(call['query'])
         ids = [value for key, value in call['query'] if key == 'ids[]']
         meta = {'page': 1, 'has_next': False, 'has_previous': False}
@@ -153,7 +163,10 @@ class FakeStepik:
             return FakeResponse(404, {'detail': 'not found'})
         if name == 'courses' and 'teacher' in query:
             return FakeResponse(200, {'meta': meta, 'courses': []})
+        is_search = name == 'courses' and 'search' in query
         wanted = [object_id] if object_id else ids
+        if is_search:
+            wanted = list(table)
         return FakeResponse(200, {'meta': meta, name: [table[item] for item in wanted if item in table]})
 
 

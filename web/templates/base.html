@@ -9,16 +9,17 @@
 <link rel="stylesheet" href="/static/vendor/highlight/github-dark.min.css" id="hl-dark" disabled>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/static/css/app.css">
-<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/img/stepik-favicon.ico" type="image/x-icon">
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/">📚 <span>Stepik офлайн</span></a>
+  <a class="brand" href="/"><img class="brand-logo" src="/static/img/stepik-logo.svg" alt="Stepik" height="22"> <span>офлайн</span></a>
   <form class="search" action="/search" method="get" role="search">
     <input type="search" name="q" value="{{ q|default('') }}" placeholder="Поиск по всем шагам…" aria-label="Поиск">
   </form>
   <nav class="nav">
     <a href="/catalog">Каталог</a>
+    <a href="/tools">Команды</a>
     <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Тема оформления" title="Тема: как в системе">◐</button>
   </nav>
 </header>
@@ -29,5 +30,6 @@
 <script src="/static/vendor/katex/katex.min.js"></script>
 <script src="/static/vendor/katex/contrib/auto-render.min.js"></script>
 <script src="/static/js/app.js"></script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

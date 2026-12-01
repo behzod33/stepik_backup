@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from api_client import ApiClient
 from core.options import BackupOptions
 from core.sync_service import is_course_up_to_date
@@ -47,17 +49,66 @@ def test_lesson_folder_is_renamed_when_order_changes(
     assert manifest['steps']['5000']['json_file'].startswith('lessons/002_500_urok-pervyy/')
 
 
-def test_other_video_quality_is_kept_and_new_one_is_current(client: ApiClient, courses_dir: Path) -> None:
-    """Смена качества: прежний файл не удаляется, текущим становится новый."""
+def find_videos(courses_dir: Path) -> tuple[list[str], list[str]]:
+    """Имена видео шага 5002 на диске и в манифесте."""
+    course_dir = course_dir_of(courses_dir)
+    on_disk = sorted(path.name for path in (course_dir / 'videos').glob('5002_*.mp4'))
+    files = (load_manifest(course_dir) or {})['files']
+    in_manifest = sorted(Path(name).name for name, record in files.items() if record.get('kind') == 'video')
+    return on_disk, in_manifest
+
+
+@pytest.mark.parametrize(('quality', 'expected'), [('best', '5002_1080p.mp4'), ('360', '5002_360p.mp4')])
+def test_replaced_video_is_removed_after_quality_change(
+    client: ApiClient, courses_dir: Path, quality: str, expected: str
+) -> None:
+    """Качество в настройке сменилось, новое видео загружено — прежний файл и его запись удалены."""
     run_backup(client, courses_dir)
+
+    run_backup(client, courses_dir, BackupOptions(video_quality=quality))
+
+    assert find_videos(courses_dir) == ([expected], [expected])
+
+
+def test_old_video_is_kept_when_new_one_is_not_downloaded(
+    client: ApiClient, courses_dir: Path, fake_stepik: FakeStepik
+) -> None:
+    """Новое видео не загрузилось (403) — прежний файл остаётся."""
+    run_backup(client, courses_dir)
+    fake_stepik.denied_urls.add('https://cdn.stepik.net/v/1080.mp4')
 
     run_backup(client, courses_dir, BackupOptions(video_quality='best'))
 
-    course_dir = course_dir_of(courses_dir)
-    manifest = load_manifest(course_dir) or {}
-    assert (course_dir / 'videos/5002_720p.mp4').is_file() and (course_dir / 'videos/5002_1080p.mp4').is_file()
-    assert manifest['files']['videos/5002_1080p.mp4']['is_current'] is True
-    assert manifest['files']['videos/5002_720p.mp4']['is_current'] is False
+    assert find_videos(courses_dir)[0] == ['5002_720p.mp4']
+
+
+def test_old_video_is_kept_when_new_one_is_partial(
+    client: ApiClient, courses_dir: Path, fake_stepik: FakeStepik
+) -> None:
+    """Загрузка нового видео прервана — прежний файл остаётся до успешной загрузки."""
+    run_backup(client, courses_dir)
+    fake_stepik.truncate_once['https://cdn.stepik.net/v/1080.mp4'] = 100
+
+    run_backup(client, courses_dir, BackupOptions(video_quality='best'))
+    assert find_videos(courses_dir)[0] == ['5002_720p.mp4']
+
+    run_backup(client, courses_dir, BackupOptions(video_quality='best'))
+    assert (course_dir_of(courses_dir) / 'videos/5002_1080p.mp4').is_file()
+    assert find_videos(courses_dir) == (['5002_1080p.mp4'], ['5002_1080p.mp4'])
+
+
+def test_better_video_is_kept_when_stepik_drops_quality(
+    client: ApiClient, courses_dir: Path, fake_stepik: FakeStepik
+) -> None:
+    """Stepik убрал 1080p, настройка прежняя (best) — лучший локальный файл не удаляется."""
+    best = BackupOptions(video_quality='best')
+    run_backup(client, courses_dir, best)
+    video = fake_stepik.data['steps']['5002']['block']['video']
+    video['urls'] = [item for item in video['urls'] if str(item['quality']) != '1080']
+
+    run_backup(client, courses_dir, best)
+
+    assert find_videos(courses_dir)[0] == ['5002_1080p.mp4', '5002_720p.mp4']
 
 
 def test_course_is_skipped_only_when_up_to_date(client: ApiClient, courses_dir: Path, fake_stepik: FakeStepik) -> None:

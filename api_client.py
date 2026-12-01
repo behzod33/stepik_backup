@@ -33,6 +33,7 @@ class RequestSpec:
     headers: dict[str, str] = field(default_factory=dict)
     is_stream: bool = False
     is_api: bool = False
+    json_body: dict[str, Any] | None = None
 
 
 class ApiError(RuntimeError):
@@ -83,6 +84,12 @@ class ApiClient:
         if not isinstance(data, dict):
             raise ApiError(f'Неожиданный формат ответа {path}', response.status_code)
         return data
+
+    def send_view(self, assignment_id: int, step_id: int) -> None:
+        """Отмечает просмотр шага: POST /api/views — единственный POST к API, разрешённый разделом 18 ТЗ."""
+        body = {'view': {'assignment': assignment_id, 'step': step_id}}
+        url = f'{config.STEPIK_API_BASE}/api/views'
+        self.request(RequestSpec('POST', url, is_api=True, json_body=body))
 
     def paginate(self, resource: str, params: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:
         """Все объекты списка с пагинацией (meta.has_next); не больше 1000 страниц."""
@@ -179,6 +186,7 @@ class ApiClient:
                 params=spec.params,
                 headers=all_headers,
                 stream=spec.is_stream,
+                json=spec.json_body,
                 timeout=(config.HTTP_CONNECT_TIMEOUT, config.HTTP_READ_TIMEOUT),
             )
         except (requests.ConnectionError, requests.Timeout) as error:

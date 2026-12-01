@@ -84,3 +84,16 @@ def test_dry_run_writes_nothing(monkeypatch: pytest.MonkeyPatch, client: ApiClie
 
     assert main.main(['backup', '--course-id', '10', '--dry-run']) == 0
     assert not (tmp_path / 'courses').exists()
+
+
+def test_sync_without_terminal_prints_only_with_show_output(
+    monkeypatch: pytest.MonkeyPatch, client: ApiClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Без терминала sync молчит, а с --show-output выводит сводку."""
+    monkeypatch.setattr(commands, 'make_client', lambda: client)
+    monkeypatch.setattr(main, 'is_interactive', lambda: False)
+
+    assert main.main(['sync']) == 0
+    assert capsys.readouterr().out == ''
+    assert main.main(['sync', '--show-output']) == 0
+    assert 'Итого: курсов 0' in capsys.readouterr().out

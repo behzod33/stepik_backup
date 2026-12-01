@@ -17,6 +17,7 @@ load_dotenv(PROJECT_ROOT / '.env', override=False)
 CONFIG_ERRORS: list[str] = []
 
 DEFAULT_REDIRECT_URI = 'http://127.0.0.1:8765/callback'
+DEFAULT_VIDEO_QUALITY = 'best'
 DEFAULT_DOWNLOAD_EXTENSIONS = (
     'pdf,zip,rar,7z,tar,gz,ipynb,py,r,sql,csv,tsv,json,xml,txt,md,xlsx,xls,docx,doc,'
     'pptx,ppt,odt,ods,png,jpg,jpeg,gif,svg,webp,mp3,wav,mp4,webm,srt,vtt,parquet'
@@ -72,11 +73,11 @@ def read_redirect_uri() -> str:
 
 def read_video_quality() -> str:
     """Качество видео: число (можно с 'p'), 'best' или 'worst'."""
-    value = read_env_str('VIDEO_QUALITY', '720').lower()
+    value = read_env_str('VIDEO_QUALITY', DEFAULT_VIDEO_QUALITY).lower()
     is_valid = value in ('best', 'worst') or value.removesuffix('p').isdigit()
     if not is_valid:
         CONFIG_ERRORS.append(f'VIDEO_QUALITY={value!r}: нужно число (720, 720p), best или worst')
-        return '720'
+        return DEFAULT_VIDEO_QUALITY
     return value
 
 

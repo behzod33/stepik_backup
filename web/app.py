@@ -9,9 +9,11 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import config
 from web.db import open_db, rebuild_search_index
 from web.deps import TEMPLATES, WEB_DIR, SitePaths
-from web.routes import api, media, pages
+from web.jobs import JobState
+from web.routes import api, media, pages, tools
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +53,12 @@ def create_app(courses_dir: Path, data_dir: Path, catalog_dir: Path, dev: bool =
     )
     app.state.paths = paths
     app.state.dev = dev
+    app.state.job_state = JobState(secret=config.STEPIK_CLIENT_SECRET)
     app.mount('/static', StaticFiles(directory=WEB_DIR / 'static'), name='static')
     app.include_router(api.router)
     app.include_router(media.router)
     app.include_router(pages.router)
+    app.include_router(tools.router)
     app.add_exception_handler(StarletteHTTPException, handle_http_error)
     app.middleware('http')(apply_security)
     return app

@@ -5,6 +5,7 @@ import contextlib
 import io
 import logging
 import sys
+from collections.abc import Callable
 
 import config
 from api_client import ApiError
@@ -16,8 +17,6 @@ from commands import (
     cmd_backup,
     cmd_catalog,
     cmd_courses,
-    cmd_export_progress,
-    cmd_import_progress,
     cmd_info,
     cmd_serve,
     cmd_status,
@@ -25,7 +24,8 @@ from commands import (
 )
 from core.course_service import SCOPES
 from core.options import BackupOptions
-from exporters.catalog import SORT_KEYS
+from exporters.catalog import DEFAULT_SORT, SORT_KEYS
+from progress_commands import cmd_export_progress, cmd_import_progress, cmd_push_progress
 from utils import is_interactive, say_error, setup_logging
 
 logger = logging.getLogger('stepik_backup')
@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ('catalog', 'check'):
         catalog = commands.add_parser(name, help='Каталог COURSES.md, catalog.json, COURSES.html')
         catalog.add_argument('--scope', choices=SCOPES, default='all')
-        catalog.add_argument('--sort', choices=SORT_KEYS, default='title')
+        catalog.add_argument('--sort', choices=SORT_KEYS, default=DEFAULT_SORT)
         catalog.add_argument('--desc', action='store_true')
     commands.add_parser('info', help='Данные курса и копии').add_argument(
         '--course-id', type=int, action='append', required=True
@@ -62,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_download_options(backup_all)
     sync = commands.add_parser('sync', help='Синхронизация загруженных курсов')
     sync.add_argument('--course-id', type=int, action='append')
+    sync.add_argument('--show-output', action='store_true', help='Показывать вывод и без терминала')
     add_download_options(sync)
     status = commands.add_parser('status', help='Статус локальных копий')
     status.add_argument('--course-id', type=int, action='append')
@@ -74,6 +75,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument('--port', type=int, default=config.WEB_PORT)
     serve.add_argument('--dev', action='store_true', help='Включить Swagger UI')
     commands.add_parser('export-progress', help='Экспорт прогресса').add_argument('--out')
+    push = commands.add_parser('push-progress', help='Отметить на Stepik теорию, пройденную офлайн')
+    push.add_argument('--course-id', type=int, action='append')
+    push.add_argument('--dry-run', action='store_true', help='Только показать, что будет отправлено')
     commands.add_parser('import-progress', help='Импорт прогресса').add_argument('file')
     return parser
 
@@ -128,6 +132,7 @@ def run_command(args: argparse.Namespace) -> int:
         'serve': cmd_serve,
         'export-progress': cmd_export_progress,
         'import-progress': cmd_import_progress,
+        'push-progress': cmd_push_progress,
     }
     if args.command in simple_commands:
         return simple_commands[args.command](args)
@@ -137,10 +142,10 @@ def run_command(args: argparse.Namespace) -> int:
     return cmd_backup(args, args.command, options)
 
 
-def run_safely(args: argparse.Namespace) -> int:
+def run_safely(args: argparse.Namespace, handler: Callable[[argparse.Namespace], int] = run_command) -> int:
     """Команда с обработкой ошибок верхнего уровня: понятное сообщение в консоль, трассировка — в лог."""
     try:
-        return run_command(args)
+        return handler(args)
     except AuthError as error:
         logger.exception('Ошибка авторизации')
         say_error(f'Ошибка авторизации: {error}')
@@ -161,18 +166,25 @@ def run_safely(args: argparse.Namespace) -> int:
         return 1
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Точка входа. sync без терминала (cron, Планировщик задач) пишет результат только в лог и отчёт."""
+def prepare_run() -> bool:
+    """Готовит вывод в UTF-8 и лог; False — в .env есть ошибки (код 2)."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8', errors='replace')
-    args = build_parser().parse_args(argv)
     setup_logging(config.LOGS_DIR, config.LOG_LEVEL, [config.STEPIK_CLIENT_SECRET])
     if config.CONFIG_ERRORS:
         say_error('Ошибки в .env:\n  ' + '\n  '.join(config.CONFIG_ERRORS))
+        return False
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Точка входа. sync без терминала и без --show-output пишет результат только в лог и отчёт."""
+    args = build_parser().parse_args(argv)
+    if not prepare_run():
         return EXIT_USAGE
     logger.info('Команда: %s', args.command)
-    is_background_sync = args.command == 'sync' and not is_interactive()
+    is_background_sync = args.command == 'sync' and not args.show_output and not is_interactive()
     if not is_background_sync:
         return run_safely(args)
     output = io.StringIO()

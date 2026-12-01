@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterable, Iterator
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -23,6 +24,8 @@ LOG_FORMAT = '%(asctime)s %(levelname)s %(name)s: %(message)s'
 HASH_CHUNK_SIZE = 1024 * 1024
 SAFE_NAME_MAX_LEN = 40
 MASK = '***'
+REPLACE_ATTEMPTS = 5
+REPLACE_PAUSE_SECONDS = 0.1
 
 TRANSLIT = {
     'а': 'a',
@@ -144,6 +147,19 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def replace_file(source: Path, target: Path) -> None:
+    """os.replace с несколькими повторами: в Windows только что записанный файл ненадолго
+    блокирует антивирус или индексатор, и замена падает с PermissionError."""
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(REPLACE_PAUSE_SECONDS * (attempt + 1))
+
+
 def write_bytes_atomic(path: Path, data: bytes) -> None:
     """Пишет файл атомарно: временный файл рядом, fsync, затем os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +170,7 @@ def write_bytes_atomic(path: Path, data: bytes) -> None:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temp_path, path)
+        replace_file(temp_path, path)
     except BaseException:
         # временный файл не нужен, если замена не состоялась; целевой файл не тронут
         temp_path.unlink(missing_ok=True)
@@ -185,6 +201,11 @@ def read_json(path: Path, default: Any = None) -> Any:
     except (json.JSONDecodeError, UnicodeDecodeError):
         logging.getLogger(__name__).warning('Повреждённый JSON: %s', path.name)
         return default
+
+
+def make_stamp() -> str:
+    """Местное время для имён файлов: YYYYMMDD-HHMMSS."""
+    return time.strftime('%Y%m%d-%H%M%S')
 
 
 def chunked(items: Iterable[T], size: int) -> Iterator[list[T]]:
