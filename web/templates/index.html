@@ -37,6 +37,7 @@
       <div>
         <h2><a href="{{ c.url }}">{{ c.title }}</a></h2>
         <p class="muted small">{{ c.lessons }} уроков · {{ c.steps }} шагов</p>
+        {% if c.course_id in teaching_ids %}<span class="badge badge-teaching">вы преподаёте</span>{% endif %}
         {% if c.is_own %}<span class="badge">мой курс</span>{% elif c.access %}<p class="muted small">доступ: {{ c.access }}</p>{% endif %}
       </div>
       <a class="card-cover" href="{{ c.url }}" tabindex="-1" aria-hidden="true">

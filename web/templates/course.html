@@ -6,6 +6,7 @@
   <div class="hero-inner">
     <div>
       <h1>{{ summary.title }}</h1>
+      {% if is_teaching %}<p><span class="badge badge-teaching">вы преподаёте</span></p>{% endif %}
       {% if detail.summary %}<p class="hero-summary">{{ detail.summary }}</p>{% endif %}
     </div>
     <div class="hero-cover">{% if summary.cover_url %}<img src="{{ summary.cover_url }}" alt="">{% else %}<span class="cover-ph">{{ summary.title[:1] }}</span>{% endif %}</div>

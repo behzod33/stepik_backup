@@ -6,9 +6,9 @@
   const form = document.getElementById("catalog-filters");
   const cards = Array.from(list.querySelectorAll(".catalog-card"));
   const fields = ["q", "group", "copy", "access", "sort"];
-  const flags = ["favorite", "wish"];
+  const flags = ["favorite", "wish", "teaching"];
   // Что показывает каждый счётчик вверху
-  const PRESETS = { all: {}, in_progress: { group: "in_progress" }, downloaded: { copy: "downloaded" }, update: { copy: "update" } };
+  const PRESETS = { all: {}, in_progress: { group: "in_progress" }, downloaded: { copy: "downloaded" }, update: { copy: "update" }, teaching: { teaching: "1" } };
 
   function normalize(text) { return text.toLowerCase().replace(/ё/g, "е"); }
   cards.forEach(function (card) { card.searchText = normalize(card.dataset.search); });
@@ -41,7 +41,8 @@
       (!values.access || card.dataset.access === values.access) &&
       matchesCopy(card, values.copy) &&
       (!values.favorite || card.dataset.favorite === "1") &&
-      (!values.wish || card.dataset.wish === "1");
+      (!values.wish || card.dataset.wish === "1") &&
+      (!values.teaching || card.dataset.teaching === "1");
   }
   function compare(key) {
     const byOrder = function (a, b) { return a.dataset.order - b.dataset.order; };

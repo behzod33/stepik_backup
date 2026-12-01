@@ -2,7 +2,29 @@
 {% block title %}Преподавание{% endblock %}
 {% block content %}
 <h1>Преподавание</h1>
-<p class="muted">Свои курсы хранятся только на этом компьютере и не отправляются на Stepik.</p>
+<h2>Мои курсы на Stepik</h2>
+{% if stepik_cards %}
+<p class="muted">Здесь их нельзя изменить. Скачайте курс, чтобы скопировать его уроки в свой курс на сайте и менять их там. На Stepik ничего не изменится.</p>
+<div class="cards">
+{% for card in stepik_cards %}
+  <article class="card">
+    <h2>{% if card.local %}<a href="{{ card.local.url }}">{{ card.title }}</a>{% else %}{{ card.title }}{% endif %}</h2>
+    <p class="badges"><span class="badge badge-teaching">вы преподаёте</span><span class="badge badge-{{ card.status }}">{{ card.status_title }}</span></p>
+    <p class="muted small">{{ card.lessons }} уроков · {{ card.steps }} шагов</p>
+    <div class="row">
+      {% if card.local %}<a class="btn btn-primary" href="{{ card.local.url }}">Открыть</a>
+      {% else %}<a class="btn btn-primary" href="/tools?command=backup&amp;ids={{ card.course_id }}">Скачать</a>{% endif %}
+      {% if card.stepik_url %}<a class="btn" href="{{ card.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a>{% endif %}
+    </div>
+  </article>
+{% endfor %}
+</div>
+{% else %}
+<div class="empty"><p>В каталоге нет курсов, которые вы преподаёте. Если такой курс есть на Stepik, обновите каталог и выберите категорию «все».</p><a class="btn" href="/tools?command=catalog">Обновить каталог</a></div>
+{% endif %}
+<h2>Мои курсы на этом сайте</h2>
+<p class="muted">Хранятся только на этом компьютере и не отправляются на Stepik.</p>
+{% if not courses %}<div class="empty">Вы пока не создали ни одного курса.</div>{% endif %}
 <div class="cards">
 {% for c in courses %}
   <article class="card">

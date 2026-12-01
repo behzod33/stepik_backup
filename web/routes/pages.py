@@ -26,6 +26,7 @@ from web.views import (
     build_shelves,
     find_lesson_start_url,
     find_passed_steps,
+    find_teaching_ids,
     find_wished_catalog_rows,
     list_course_summaries,
     read_access_statuses,
@@ -64,6 +65,7 @@ def index_page(request: Request, paths: PathsDep, connection: ConnectionDep, tab
         'tab': current_tab,
         'tabs': [(name, title, counts[name]) for name, title in TAB_TITLES.items()],
         'catalog_summary': catalog.get('summary') or {},
+        'teaching_ids': find_teaching_ids(catalog),
     }
     return TEMPLATES.TemplateResponse(request, 'index.html', context)
 
@@ -93,6 +95,7 @@ def course_page(request: Request, course_id: int, paths: PathsDep, connection: C
     context = {
         'summary': build_course_summary(connection, course, access),
         'detail': build_course_detail(connection, course),
+        'is_teaching': course_id in find_teaching_ids(read_catalog(paths.catalog_dir)),
     }
     return TEMPLATES.TemplateResponse(request, 'course.html', context)
 

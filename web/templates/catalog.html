@@ -16,6 +16,7 @@
 <div class="stats catalog-stats">
   <button type="button" class="stat" data-preset="all"><strong>{{ stats.total }}</strong><span>всего курсов</span></button>
   <button type="button" class="stat" data-preset="in_progress"><strong>{{ stats.in_progress }}</strong><span>прохожу</span></button>
+  {% if stats.teaching %}<button type="button" class="stat" data-preset="teaching"><strong>{{ stats.teaching }}</strong><span>преподаю</span></button>{% endif %}
   <button type="button" class="stat" data-preset="downloaded"><strong>{{ stats.downloaded }}</strong><span>скачано · {{ stats.size }}</span></button>
   <button type="button" class="stat" data-preset="update"><strong>{{ stats.needs_update }}</strong><span>нужно обновить</span></button>
 </div>
@@ -45,6 +46,7 @@
     <option value="steps">Сначала короткие</option>
     <option value="size">Сначала большие копии</option>
   </select>
+  <label class="check"><input type="checkbox" name="teaching" value="1"> Преподаю</label>
   <label class="check"><input type="checkbox" name="favorite" value="1"> ★ Избранное на Stepik</label>
   <label class="check"><input type="checkbox" name="wish" value="1"> ♡ Хочу пройти</label>
   <button type="button" class="link-btn" id="reset-filters" hidden>Сбросить фильтры</button>
@@ -60,13 +62,14 @@
 {% for card in cards %}
   <article class="catalog-card" data-id="{{ card.course_id }}" data-order="{{ loop.index }}" data-search="{{ card.search_text }}" data-title="{{ card.title|lower }}"
     data-group="{{ card.group }}" data-access="{{ card.access }}" data-downloaded="{{ 1 if card.local else 0 }}" data-update="{{ 1 if card.needs_update else 0 }}"
-    data-favorite="{{ 1 if card.is_stepik_favorite else 0 }}" data-wish="{{ 1 if card.is_wished else 0 }}"
+    data-favorite="{{ 1 if card.is_stepik_favorite else 0 }}" data-wish="{{ 1 if card.is_wished else 0 }}" data-teaching="{{ 1 if card.is_teaching else 0 }}"
     data-percent="{{ card.percent }}" data-steps="{{ card.steps }}" data-size="{{ card.size }}" data-updated="{{ card.updated_sort }}">
     <div class="catalog-cover tone-{{ card.tone }}" aria-hidden="true">{% if card.local and card.local.cover_url %}<img src="{{ card.local.cover_url }}" alt="" loading="lazy">{% else %}{{ card.letter }}{% endif %}</div>
     <div class="catalog-info">
       <h2>{% if card.local %}<a href="{{ card.local.url }}">{{ card.title }}</a>{% else %}{{ card.title }}{% endif %}</h2>
       {% if card.authors %}<p class="small muted catalog-authors">{{ card.authors }}</p>{% endif %}
       <p class="badges">
+        {% if card.is_teaching %}<span class="badge badge-teaching">вы преподаёте</span>{% endif %}
         <span class="badge badge-{{ card.status }}">{{ card.status_title }}</span>
         {% if card.access and card.access != 'available' %}<span class="badge badge-warning" title="{{ card.access_reason }}">{{ card.access_title }}</span>{% endif %}
         {% if card.is_stepik_favorite %}<span class="badge" title="В избранном на Stepik">★</span>{% endif %}

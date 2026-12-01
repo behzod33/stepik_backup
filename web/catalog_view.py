@@ -7,7 +7,7 @@ from typing import Any
 from exporters.course_groups import GROUP_TITLES, get_course_group
 from web.formatting import format_size, format_time
 from web.schemas import CourseSummaryOut
-from web.views import ACCESS_LABELS, BACKUP_STATUS_LABELS
+from web.views import ACCESS_LABELS, BACKUP_STATUS_LABELS, find_teaching_ids
 
 NEEDS_UPDATE_STATUSES = frozenset(['incomplete', 'outdated'])
 STATUS_NONE = 'none'
@@ -49,6 +49,7 @@ class CatalogCard:
     local: CourseSummaryOut | None
     is_stepik_favorite: bool
     is_wished: bool
+    is_teaching: bool
     tone: int
 
     @property
@@ -72,10 +73,12 @@ def build_catalog_cards(
 ) -> list[CatalogCard]:
     """Карточки курсов в порядке каталога; строки без числового ID пропускаются."""
     local_courses = {summary.course_id: summary for summary in summaries}
+    teaching_ids = find_teaching_ids(catalog)
     cards = []
     for row in catalog.get('courses') or []:
         if isinstance(row, dict) and isinstance(row.get('id'), int):
-            cards.append(_build_card(row, local_courses.get(row['id']), row['id'] in wished_ids))
+            card = _build_card(row, local_courses.get(row['id']), wished_ids, teaching_ids)
+            cards.append(card)
     return cards
 
 
@@ -85,12 +88,15 @@ def build_catalog_stats(cards: list[CatalogCard]) -> dict[str, Any]:
         'total': len(cards),
         'downloaded': sum(1 for card in cards if card.local is not None),
         'in_progress': sum(1 for card in cards if card.group == 'in_progress'),
+        'teaching': sum(1 for card in cards if card.is_teaching),
         'needs_update': sum(1 for card in cards if card.needs_update),
         'size': format_size(sum(card.size for card in cards)),
     }
 
 
-def _build_card(row: dict[str, Any], local: CourseSummaryOut | None, is_wished: bool) -> CatalogCard:
+def _build_card(
+    row: dict[str, Any], local: CourseSummaryOut | None, wished_ids: set[int], teaching_ids: set[int]
+) -> CatalogCard:
     progress = row.get('progress') or {}
     group = get_course_group(row)
     access = str(row.get('access') or '')
@@ -120,7 +126,8 @@ def _build_card(row: dict[str, Any], local: CourseSummaryOut | None, is_wished: 
         stepik_url=_find_web_url(row),
         local=local,
         is_stepik_favorite=bool(row.get('is_favorite')),
-        is_wished=is_wished,
+        is_wished=row['id'] in wished_ids,
+        is_teaching=row['id'] in teaching_ids,
         tone=row['id'] % TONES_COUNT,
     )
 

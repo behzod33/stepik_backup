@@ -245,3 +245,40 @@ def test_formatting() -> None:
     assert [format_duration(value) for value in (-1, 59.9, 65, 3780)] == ['0 с', '59 с', '1 мин 5 с', '1 ч 3 мин']
     assert [format_size(value) for value in (0, 1024**2, 3 * 1024**3)] == ['0.0 МБ', '1.0 МБ', '3.0 ГБ']
     assert format_time('не время') == 'не время'
+
+
+def test_course_taught_on_stepik_is_marked_on_all_pages(tmp_path: Path) -> None:
+    """Курс, который владелец преподаёт, отмечен на всех страницах и есть в «Преподавании»."""
+    archive.build_archive(tmp_path)
+    rows = [{**BASE_ROW, 'id': archive.COURSE_ID, 'title': 'Мой курс на Stepik', 'category': 'teaching'}]
+    (tmp_path / 'catalog.json').write_text(json.dumps({'courses': rows}), encoding='utf-8')
+    site = make_site(tmp_path)
+
+    pages = [site.get(url).text for url in ('/', '/catalog', f'/course/{archive.COURSE_ID}', '/teach')]
+
+    assert all('вы преподаёте' in page for page in pages)
+    assert f'href="/course/{archive.COURSE_ID}"' in pages[3]
+    assert f'href="/teach/{archive.COURSE_ID}"' not in pages[3]
+    assert 'data-preset="teaching"' in pages[1]
+
+
+def test_taught_course_that_is_not_downloaded_can_be_downloaded(tmp_path: Path) -> None:
+    """Нескачанный курс преподавателя тоже виден в «Преподавании», курсы ученика туда не попадают."""
+    rows = [
+        {**BASE_ROW, 'id': 5, 'title': 'Преподаю', 'category': 'teaching'},
+        {**BASE_ROW, 'id': 6, 'title': 'Прохожу как ученик', 'category': 'enrolled'},
+    ]
+    (tmp_path / 'catalog.json').write_text(json.dumps({'courses': rows}), encoding='utf-8')
+
+    page = make_site(tmp_path).get('/teach').text
+
+    assert '/tools?command=backup&amp;ids=5' in page
+    assert 'Прохожу как ученик' not in page
+
+
+def test_teach_page_explains_missing_stepik_courses(tmp_path: Path) -> None:
+    """Если курсов преподавателя в каталоге нет, страница предлагает обновить каталог."""
+    page = make_site(tmp_path).get('/teach').text
+
+    assert 'вы преподаёте' not in page.replace('которые вы преподаёте', '')
+    assert 'href="/tools?command=catalog"' in page

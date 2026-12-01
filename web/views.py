@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from config import STEPIK_API_BASE
+from core.course_service import CATEGORY_TEACHING
 from utils import read_json
 from web import learning_store, store
 from web.activity import describe_deadline
@@ -210,6 +211,12 @@ def read_catalog(catalog_dir: Path) -> dict[str, Any]:
     """Содержимое catalog.json (пустой словарь, если каталог ещё не создан)."""
     catalog = read_json(catalog_dir / CATALOG_FILE, default=None)
     return catalog if isinstance(catalog, dict) else {}
+
+
+def find_teaching_ids(catalog: dict[str, Any]) -> set[int]:
+    """ID курсов каталога, которые владелец преподаёт на Stepik."""
+    rows = [row for row in catalog.get('courses') or [] if isinstance(row, dict)]
+    return {row['id'] for row in rows if row.get('category') == CATEGORY_TEACHING and isinstance(row.get('id'), int)}
 
 
 def read_access_statuses(catalog_dir: Path) -> dict[int, str]:

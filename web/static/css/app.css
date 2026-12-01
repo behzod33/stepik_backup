@@ -300,6 +300,7 @@ td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .container-wide { max-width: 1240px; }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
 .badge-complete, .badge-on_site { color: var(--ok); }
+.badge-teaching { background: #5b4b9a; color: #ffffff; }
 .badge-none { color: var(--muted); }
 .badge-warning, .badge-outdated, .badge-incomplete { color: var(--warn); }
 .check { display: inline-flex; align-items: flex-start; gap: 8px; cursor: pointer; }

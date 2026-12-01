@@ -19,6 +19,7 @@ from utils import replace_file, safe_name
 from web import authoring
 from web.archive import find_lesson, list_courses
 from web.authoring import ItemKind
+from web.catalog_view import build_catalog_cards
 from web.deps import (
     NOT_FOUND,
     TEMPLATES,
@@ -47,7 +48,7 @@ from web.routes.tools import require_local_request
 from web.schemas import MAX_TITLE_LENGTH
 from web.search import reindex_changed_courses
 from web.step_view import STEP_TYPE_LABELS
-from web.views import list_course_summaries
+from web.views import list_course_summaries, read_catalog
 
 UNPROCESSABLE = 422
 TOO_LARGE = 413
@@ -84,9 +85,14 @@ router = APIRouter(dependencies=[Depends(require_local_request), Depends(schedul
 
 @router.get('/teach', response_class=HTMLResponse)
 def teach_page(request: Request, paths: PathsDep, connection: ConnectionDep) -> Response:
-    """Список своих курсов и форма нового курса."""
-    summaries = list_course_summaries(connection, (paths.own_courses_dir,), paths.catalog_dir)
-    return TEMPLATES.TemplateResponse(request, 'teach.html', {'courses': summaries})
+    """Свои курсы на сайте, курсы, которые владелец преподаёт на Stepik, и форма нового курса."""
+    stepik_courses = list_course_summaries(connection, (paths.courses_dir,), paths.catalog_dir)
+    cards = build_catalog_cards(read_catalog(paths.catalog_dir), stepik_courses, set())
+    context = {
+        'courses': list_course_summaries(connection, (paths.own_courses_dir,), paths.catalog_dir),
+        'stepik_cards': [card for card in cards if card.is_teaching],
+    }
+    return TEMPLATES.TemplateResponse(request, 'teach.html', context)
 
 
 @router.get('/teach/{course_id}', response_class=HTMLResponse)
