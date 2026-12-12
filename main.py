@@ -45,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser('auth', help='Авторизация').add_argument('--grant', choices=GRANT_CHOICES)
     courses = commands.add_parser('courses', help='Список курсов в консоли')
     courses.add_argument('--scope', choices=SCOPES, default='all')
+    courses.add_argument('--sort', choices=SORT_KEYS, default=DEFAULT_SORT, help='Порядок внутри групп')
+    courses.add_argument('--desc', action='store_true')
     for name in ('catalog', 'check'):
         catalog = commands.add_parser(name, help='Каталог COURSES.md, catalog.json, COURSES.html')
         catalog.add_argument('--scope', choices=SCOPES, default='all')

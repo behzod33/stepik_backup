@@ -66,7 +66,7 @@ def cmd_auth(args: argparse.Namespace) -> int:
 
 
 def cmd_courses(args: argparse.Namespace) -> int:
-    """Курсы в консоли по группам: ID, категория, прогресс, статус копии, название."""
+    """Курсы в консоли по группам: ID, категория, прогресс, статус копии, название; --sort задаёт порядок в группе."""
     client = make_client()
     infos = fetch_available_courses(client, args.scope)
     progresses = fetch_progresses(client, [str(info.course.get('progress') or '') for info in infos])
@@ -76,7 +76,7 @@ def cmd_courses(args: argparse.Namespace) -> int:
         apply_local_state(row, config.COURSES_DIR, config.CATALOG_DIR)
         rows.append(row)
     say(f'Курсов: {len(rows)} (категория: {args.scope})')
-    for group, group_rows in split_by_group(sort_rows(rows, 'group', False)):
+    for group, group_rows in split_by_group(sort_rows(rows, args.sort, args.desc)):
         say(f'\n{GROUP_TITLES[group]} ({len(group_rows)})')
         for row in group_rows:
             say(

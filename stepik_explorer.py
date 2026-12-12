@@ -13,7 +13,7 @@ from commands import EXIT_OK, EXIT_USAGE, cmd_courses, make_client
 from core.course_service import SCOPES, fetch_author_names
 from core.explore_service import CourseOutline, fetch_outline, search_courses
 from core.structure_service import fetch_course
-from exporters.catalog import to_plain_text
+from exporters.catalog import DEFAULT_SORT, SORT_KEYS, to_plain_text
 from utils import is_interactive, say, say_error
 
 DEFAULT_LIMIT = 20
@@ -34,6 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest='command')
     my_courses = commands.add_parser('my', help='Мои курсы по группам')
     my_courses.add_argument('--scope', choices=SCOPES, default='all')
+    my_courses.add_argument('--sort', choices=SORT_KEYS, default=DEFAULT_SORT, help='Порядок внутри групп')
+    my_courses.add_argument('--desc', action='store_true')
     search = commands.add_parser('search', help='Поиск публичных курсов')
     search.add_argument('query')
     search.add_argument('--limit', type=int, default=DEFAULT_LIMIT, help=f'От 1 до {MAX_LIMIT}')

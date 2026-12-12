@@ -53,7 +53,7 @@ Secret — в `.env`. `python main.py auth` определяет grant сам: �
 
 ```bash
 python main.py auth [--grant authorization-code|client-credentials]
-python main.py courses [--scope enrolled|teaching|all]
+python main.py courses [--scope enrolled|teaching|all] [--sort ...] [--desc]
 python main.py catalog [--scope ...] [--sort group|id|title|category|progress|access|size|last_sync] [--desc]   # синоним: check
 python main.py info --course-id ID
 python main.py backup --course-id ID [--course-id ID ...] [опции]
@@ -67,7 +67,7 @@ python main.py import-progress файл
 python main.py push-progress [--course-id ID ...] [--dry-run]
 
 python stepik_explorer.py                                   # меню
-python stepik_explorer.py my [--scope enrolled|teaching|all]
+python stepik_explorer.py my [--scope enrolled|teaching|all] [--sort ...] [--desc]
 python stepik_explorer.py search "запрос" [--limit 20]
 python stepik_explorer.py info --course-id ID
 python stepik_explorer.py plan --course-id ID [--with-lessons [--yes]]

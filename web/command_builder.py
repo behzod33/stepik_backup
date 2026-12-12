@@ -55,6 +55,8 @@ class CommandSpec:
 
 
 SCOPE = CommandParam('scope', 'Категория', KIND_CHOICE, '--scope', SCOPES)
+SORT = CommandParam('sort', 'Сортировка', KIND_CHOICE, '--sort', SORT_KEYS)
+DESCENDING = CommandParam('desc', 'По убыванию', KIND_FLAG, '--desc')
 COURSE_IDS = CommandParam('course_ids', 'ID курсов через пробел (пусто — все)', KIND_IDS, '--course-id')
 REQUIRED_IDS = CommandParam('course_ids', 'ID курсов через пробел', KIND_IDS, '--course-id', is_required=True)
 ONE_ID = CommandParam('course_ids', 'ID курса', KIND_IDS, '--course-id', is_required=True, is_single=True)
@@ -77,17 +79,13 @@ CONFIRM_IMPORT = 'Импортировать прогресс? Более ста
 
 COMMANDS = (
     CommandSpec('auth', 'Войти в Stepik', MAIN_SCRIPT, ('auth',)),
-    CommandSpec('courses', 'Мои курсы', MAIN_SCRIPT, ('courses',), (SCOPE,)),
+    CommandSpec('courses', 'Мои курсы', MAIN_SCRIPT, ('courses',), (SCOPE, SORT, DESCENDING)),
     CommandSpec(
         'catalog',
         'Обновить каталог',
         MAIN_SCRIPT,
         ('catalog',),
-        (
-            SCOPE,
-            CommandParam('sort', 'Сортировка', KIND_CHOICE, '--sort', SORT_KEYS),
-            CommandParam('desc', 'По убыванию', KIND_FLAG, '--desc'),
-        ),
+        (SCOPE, SORT, DESCENDING),
     ),
     CommandSpec('info', 'Курс и его копия', MAIN_SCRIPT, ('info',), (REQUIRED_IDS,)),
     CommandSpec(

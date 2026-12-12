@@ -105,6 +105,7 @@ def test_text_starting_with_dash_is_not_option(tmp_path: Path) -> None:
         ('backup', {'course_ids': '10', 'force': 'false'}),
         ('card', {'course_ids': '10 11'}),
         ('courses', {'scope': 'other'}),
+        ('courses', {'sort': 'name'}),
         ('search', {'query': 'a\nb'}),
         ('import-progress', {'file': '../learning.json'}),
     ],

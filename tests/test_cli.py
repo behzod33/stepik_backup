@@ -97,3 +97,19 @@ def test_sync_without_terminal_prints_only_with_show_output(
     assert capsys.readouterr().out == ''
     assert main.main(['sync', '--show-output']) == 0
     assert 'Итого: курсов 0' in capsys.readouterr().out
+
+
+def test_courses_sort_and_desc(monkeypatch: pytest.MonkeyPatch, client: ApiClient) -> None:
+    """courses передаёт --sort и --desc в сортировку строк внутри групп."""
+    calls = []
+
+    def fake_sort_rows(rows: list[dict[str, object]], key: str, descending: bool) -> list[dict[str, object]]:
+        calls.append((key, descending))
+        return rows
+
+    monkeypatch.setattr(commands, 'make_client', lambda: client)
+    monkeypatch.setattr(commands, 'sort_rows', fake_sort_rows)
+
+    assert main.main(['courses']) == 0
+    assert main.main(['courses', '--sort', 'title', '--desc']) == 0
+    assert calls == [('group', False), ('title', True)]

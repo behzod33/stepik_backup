@@ -468,6 +468,7 @@ POST на token endpoint с `grant_type=client_credentials` и client id/secret.
 
 - `python main.py courses` — курсы в консоли по группам (ID, категория, прогресс, статус копии, название). Файлы не создаются.
 - Группы по порядку: «Архив» (`is_archived`), «Пройдены» (пройдены все шаги), «Не начаты» (пройдено 0 шагов), «Прохожу» (остальные). Признак архива главнее прогресса. Внутри группы — по ID записи на курс, новые записи внизу.
+- `courses --sort ... [--desc]` меняет порядок внутри групп; ключи те же, что у `catalog`.
 - `python main.py catalog` (синоним `check`) — создаёт файлы каталога в корне проекта:
   - `COURSES.md` — отдельная Markdown-таблица на каждую группу;
   - `catalog.json` — те же данные, источник для сайта;
@@ -903,7 +904,7 @@ CREATE VIRTUAL TABLE steps_fts USING fts5(
 
 ```
 python main.py auth            [--grant authorization-code|client-credentials]
-python main.py courses         [--scope enrolled|teaching|all]
+python main.py courses         [--scope enrolled|teaching|all] [--sort ...] [--desc]
 python main.py catalog         [--scope ...] [--sort ...] [--desc]      # синоним: check
 python main.py info            --course-id ID
 python main.py backup          --course-id ID [--course-id ID ...] [опции загрузки]
@@ -958,7 +959,7 @@ python main.py push-progress   [--course-id ID ...] [--dry-run]
 
 ```
 python stepik_explorer.py                # меню (нужен терминал)
-python stepik_explorer.py my             [--scope ...]
+python stepik_explorer.py my             [--scope ...] [--sort ...] [--desc]
 python stepik_explorer.py search         <запрос> [--limit 1–100]
 python stepik_explorer.py info           --course-id ID
 python stepik_explorer.py plan           --course-id ID [--with-lessons [--yes]]
