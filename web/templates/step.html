@@ -75,6 +75,11 @@
 
   <div class="content{% if step.is_own %} dollar-math{% endif %}">{{ step.html|safe }}</div>
 
+  {% for pdf in step.pdfs %}
+  <iframe class="pdf-frame" src="{{ pdf.url }}" title="{{ pdf.name }}" loading="lazy"></iframe>
+  <p class="small"><a href="{{ pdf.url }}" target="_blank" rel="noopener">Открыть PDF в новой вкладке</a></p>
+  {% endfor %}
+
   {% if step.notebooks %}
   <section class="task"><h3>Ноутбуки Jupyter</h3>
     <ul>{% for nb in step.notebooks %}<li><a href="{{ nb.view_url }}">{{ nb.name }}</a> · <a class="small" href="{{ nb.download_url }}" download>скачать .ipynb</a></li>{% endfor %}</ul>

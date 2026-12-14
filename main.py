@@ -15,8 +15,10 @@ from commands import (
     EXIT_USAGE,
     cmd_auth,
     cmd_backup,
+    cmd_backup_plan,
     cmd_catalog,
     cmd_courses,
+    cmd_import_course,
     cmd_info,
     cmd_serve,
     cmd_status,
@@ -57,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backup = commands.add_parser('backup', help='Резервная копия курсов')
     backup.add_argument('--course-id', type=int, action='append', required=True)
+    backup.add_argument('--plan-only', action='store_true', help='Сохранить только план курса, без уроков и файлов')
     add_download_options(backup)
     backup_all = commands.add_parser('backup-all', help='Резервная копия всех курсов')
     backup_all.add_argument('--scope', choices=SCOPES, default='all')
@@ -85,6 +88,10 @@ def add_local_commands(commands: 'argparse._SubParsersAction[argparse.ArgumentPa
     push = commands.add_parser('push-progress', help='Отметить на Stepik теорию, пройденную офлайн')
     push.add_argument('--course-id', type=int, action='append')
     push.add_argument('--dry-run', action='store_true', help='Только показать, что будет отправлено')
+    import_course = commands.add_parser('import-course', help='Свой курс из папки с файлами, без Stepik')
+    import_course.add_argument('folder', help='Папки станут модулями, файлы и папки внутри них — уроками')
+    import_course.add_argument('--title', help='Название курса; по умолчанию — имя папки')
+    import_course.add_argument('--dry-run', action='store_true', help='Только показать модули и уроки')
     commands.add_parser('import-progress', help='Импорт прогресса').add_argument('file')
 
 
@@ -100,6 +107,12 @@ def add_download_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--submissions', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--yes', action='store_true', help='Не останавливаться на подтверждении объёма')
+
+
+def has_download_options(args: argparse.Namespace) -> bool:
+    """Заданы опции загрузки, которые не имеют смысла вместе с --plan-only."""
+    flags = (args.force, args.retry_unavailable, args.no_media, args.no_video, args.video_only, args.submissions)
+    return any(flags) or args.video_quality is not None or args.format != 'both'
 
 
 def build_options(args: argparse.Namespace) -> BackupOptions | None:
@@ -137,11 +150,17 @@ def run_command(args: argparse.Namespace) -> int:
         'verify': cmd_verify,
         'serve': cmd_serve,
         'export-progress': cmd_export_progress,
+        'import-course': cmd_import_course,
         'import-progress': cmd_import_progress,
         'push-progress': cmd_push_progress,
     }
     if args.command in simple_commands:
         return simple_commands[args.command](args)
+    if args.command == 'backup' and args.plan_only:
+        if has_download_options(args):
+            say_error('--plan-only сочетается только с --course-id, --dry-run и --yes')
+            return EXIT_USAGE
+        return cmd_backup_plan(args)
     options = build_options(args)
     if options is None:
         return EXIT_USAGE

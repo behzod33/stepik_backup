@@ -10,6 +10,9 @@ from utils import read_json, write_json_atomic
 
 MANIFEST_NAME = 'manifest.json'
 MANIFEST_VERSION = 1
+README_NAME = 'README.md'
+# Только эти файлы создаёт backup --plan-only
+PLAN_FILES = frozenset(['syllabus.json', README_NAME])
 
 # Запись манифеста выполняется под одной блокировкой: файлы загружаются в нескольких потоках (раздел 10.5)
 _WRITE_LOCK = threading.Lock()
@@ -106,6 +109,14 @@ def load_manifest(course_dir: Path) -> dict[str, Any] | None:
     if not is_valid:
         return None
     return data
+
+
+def is_plan_only_dir(course_dir: Path) -> bool:
+    """В папке только план курса (backup --plan-only), а не копия."""
+    if not course_dir.is_dir():
+        return False
+    names = {path.name for path in course_dir.iterdir()}
+    return bool(names) and names <= PLAN_FILES
 
 
 def save_manifest(course_dir: Path, manifest: dict[str, Any]) -> None:

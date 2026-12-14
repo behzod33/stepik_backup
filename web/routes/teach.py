@@ -18,7 +18,7 @@ import config
 from utils import replace_file, safe_name
 from web import authoring
 from web.archive import find_lesson, list_courses
-from web.authoring import ItemKind
+from web.authoring import UPLOAD_FOLDERS, ItemKind
 from web.catalog_view import build_catalog_cards
 from web.deps import (
     NOT_FOUND,
@@ -56,12 +56,6 @@ BAD_REQUEST = 400
 MAX_UPLOAD_BYTES = 4 * 1024**3
 PART_SUFFIX = '.part'
 UPLOAD_ID_LENGTH = 12
-# Папка файла по расширению. HTML и SVG не принимаются: в них могут быть скрипты
-UPLOAD_FOLDERS = {
-    **dict.fromkeys(['.png', '.jpg', '.jpeg', '.gif', '.webp'], 'images'),
-    **dict.fromkeys(['.mp4', '.webm'], 'videos'),
-    **dict.fromkeys(['.pdf', '.zip', '.txt', '.csv', '.ipynb', '.docx', '.xlsx', '.pptx'], 'attachments'),
-}
 
 
 @dataclass(frozen=True)

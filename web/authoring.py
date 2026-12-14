@@ -37,6 +37,12 @@ OWN_COURSES_FOLDER = 'my_courses'
 PYTHON_LANGUAGE = 'python3'
 CODE_STEP_TYPE = 'code'
 SAMPLE_PARTS = 2
+# Папка файла по расширению. HTML и SVG не принимаются: в них могут быть скрипты
+UPLOAD_FOLDERS = {
+    **dict.fromkeys(['.png', '.jpg', '.jpeg', '.gif', '.webp'], 'images'),
+    **dict.fromkeys(['.mp4', '.webm'], 'videos'),
+    **dict.fromkeys(['.pdf', '.zip', '.txt', '.csv', '.ipynb', '.docx', '.xlsx', '.pptx'], 'attachments'),
+}
 DEFAULT_CODE: dict[str, Any] = {
     'code_template': 'a, b = map(int, input().split())\n',
     'samples': [{'input': '2 3', 'output': '5'}],

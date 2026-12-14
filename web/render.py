@@ -28,6 +28,7 @@ EMBED_TAGS = ['iframe', 'embed', 'object']
 LINK_ATTRIBUTES = (('img', 'src'), ('a', 'href'), ('source', 'src'))
 NOTEBOOK_SUFFIX = '.ipynb'
 NOTEBOOK_KIND = 'attachment'
+PDF_SUFFIX = '.pdf'
 SITE_MEDIA_PREFIX = '/media/'
 
 
@@ -70,6 +71,20 @@ def find_notebook_links(html: str | None, course: CourseArchive) -> list[dict[st
             'download_url': f'/media/{course.course_id}/{relative_path}',
         }
     return list(notebooks.values())
+
+
+def find_pdf_links(html: str | None, course: CourseArchive) -> list[dict[str, str]]:
+    """PDF своего курса, на которые ссылается текст шага: имя и адрес для просмотра на странице."""
+    if not html or not is_own_id(course.course_id):
+        return []
+    # только файлы этого курса: чужие адреса на страницу не встраиваются
+    prefix = f'{SITE_MEDIA_PREFIX}{course.course_id}/attachments/'
+    names: dict[str, str] = {}
+    for node in BeautifulSoup(html, 'html.parser').find_all('a'):
+        url = _get_attribute(node, 'href')
+        if url.startswith(prefix) and url.lower().endswith(PDF_SUFFIX):
+            names.setdefault(url, node.get_text(' ', strip=True) or url.rsplit('/', 1)[-1])
+    return [{'name': name, 'url': url} for url, name in names.items()]
 
 
 def is_notebook_file(course: CourseArchive, relative_path: str) -> bool:

@@ -15,6 +15,7 @@ from core.archive_writer import find_course_dir
 from core.course_service import fetch_available_courses, fetch_progresses
 from core.git_guard import find_tracked_paths, find_unignored_paths
 from core.options import BackupOptions
+from core.plan_service import save_course_plan
 from core.structure_service import DataError, fetch_course
 from core.sync_service import (
     CoursePlan,
@@ -35,10 +36,11 @@ from exporters.catalog import (
 )
 from exporters.course_groups import GROUP_TITLES, split_by_group
 from reports import add_course_result, add_error, finish_report, new_run_report, print_backup_summary, print_course_line
-from storage.manifest import count_file_statuses, load_manifest, save_manifest
+from storage.manifest import count_file_statuses, is_plan_only_dir, load_manifest, save_manifest
 from utils import make_stamp, read_json, say
 from web.app import create_app
 from web.authoring import OWN_COURSES_FOLDER
+from web.course_import import create_imported_course, has_course_with_title, read_course_folder
 from web.db import backup_database
 from web.own_backup import backup_own_courses
 
@@ -51,6 +53,7 @@ EXIT_DISK = 4
 EXIT_CONFIRM = 5
 BYTES_PER_GB = 1024**3
 BYTES_PER_MB = 1024**2
+MAX_LISTED_PROBLEMS = 20
 
 
 def make_client() -> ApiClient:
@@ -146,6 +149,43 @@ def cmd_backup(args: argparse.Namespace, command: str, options: BackupOptions) -
     say(f'Отчёт: {path}')
     if refresh_catalog_locally(config.CATALOG_DIR, config.COURSES_DIR):
         say('Каталог обновлён: COURSES.md, COURSES.html, catalog.json')
+    return exit_code
+
+
+def cmd_backup_plan(args: argparse.Namespace) -> int:
+    """backup --plan-only: модули и названия уроков без содержимого; ошибка курса не останавливает остальные."""
+    if not args.dry_run and not check_writable_dirs_ignored():
+        return EXIT_USAGE
+    client = make_client()
+    report = new_run_report('backup', {'plan_only': True, 'dry_run': args.dry_run})
+    for course_id in dict.fromkeys(args.course_id):
+        try:
+            result = save_course_plan(client, course_id, config.COURSES_DIR, args.dry_run)
+        except (ApiError, DataError, OSError) as error:
+            logger.exception('План курса %s не сохранён', course_id)
+            add_error(report, course_id, 'course', str(error))
+            say(f'Курс {course_id}: ошибка — {error}. Курс пропущен.')
+            continue
+        if result.outline is None:
+            report['courses'].append({'course_id': course_id, 'plan_saved': False})
+            say(f'Курс {course_id}: уже есть копия {result.course_dir.name}, план в ней. Ничего не изменено.')
+            continue
+        structure = result.outline.structure
+        counts = {
+            'sections': len(structure.sections),
+            'lessons': len(structure.lessons),
+            'open_lessons': len(result.outline.open_lessons),
+            'missing_lessons': len(structure.missing_lesson_ids),
+        }
+        title = structure.course.get('title')
+        report['courses'].append({'course_id': course_id, 'title': title, 'plan_saved': not args.dry_run, **counts})
+        state = 'план не записан (--dry-run)' if args.dry_run else f'план сохранён в {result.course_dir.name}'
+        say(
+            f'Курс {course_id}: {title} — {state}; модулей {counts["sections"]}, уроков {counts["lessons"]}, '
+            f'открытых {counts["open_lessons"]}, API не вернул уроков: {counts["missing_lessons"]}'
+        )
+    exit_code = EXIT_PARTIAL if report['errors'] else EXIT_OK
+    say(f'Отчёт: {finish_report(report, exit_code, config.LOGS_DIR)}')
     return exit_code
 
 
@@ -272,7 +312,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     if tracked:
         say(f'ВНИМАНИЕ: Git отслеживает {len(tracked)} файл(ов) курсов или локального состояния, например {tracked[0]}')
         say('Убрать из индекса без удаления с диска: git rm -r --cached <путь>')
-    for course_dir in find_local_course_dirs(args.course_id):
+    for course_dir in find_course_folders(args.course_id):
+        if is_plan_only_dir(course_dir):
+            say(f'{course_dir.name}: сохранён только план (backup --plan-only)')
+            continue
         manifest = load_manifest(course_dir)
         if manifest is None:
             say(f'{course_dir.name}: манифест отсутствует или повреждён (python main.py verify --rebuild-manifest)')
@@ -314,6 +357,40 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def cmd_import_course(args: argparse.Namespace) -> int:
+    """import-course: свой курс из папки с файлами, без запросов к Stepik."""
+    if not args.dry_run and not check_writable_dirs_ignored():
+        return EXIT_USAGE
+    own_courses_dir = config.DATA_DIR / OWN_COURSES_FOLDER
+    try:
+        source = read_course_folder(Path(args.folder), args.title)
+    except ValueError as error:
+        say(str(error))
+        return EXIT_USAGE
+    say(f'Курс «{source.title}»')
+    for title, lessons in source.sections:
+        say(f'  {title}: уроков {len(lessons)}')
+        for lesson in lessons:
+            say(f'    {lesson.title} (шагов {len(lesson.steps)})')
+    if has_course_with_title(own_courses_dir, source.title):
+        say('Свой курс с таким названием уже есть. Задайте другое название: --title "..."')
+        return EXIT_USAGE
+    if not args.dry_run:
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        reserve_bytes = config.DISK_RESERVE_GB * BYTES_PER_GB
+        if shutil.disk_usage(config.DATA_DIR).free - source.media_bytes < reserve_bytes:
+            say(f'Недостаточно места для файлов курса: нужно {source.media_bytes / BYTES_PER_GB:.2f} ГБ')
+            return EXIT_DISK
+        course_id = create_imported_course(source, own_courses_dir)
+        say(f'Курс создан. Запустите python main.py serve и откройте /course/{course_id}')
+    if source.problems:
+        say(f'Не перенесено: {len(source.problems)}')
+        for problem in source.problems[:MAX_LISTED_PROBLEMS]:
+            say(f'  {problem}')
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     """Локальный сайт: копии learning.db и своих курсов, запуск uvicorn."""
     copy = backup_database(config.DATA_DIR / 'learning.db', config.BACKUPS_DIR, config.DB_BACKUPS_KEEP)
@@ -336,7 +413,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def find_local_course_dirs(course_ids: list[int] | None) -> list[Path]:
-    """Папки загруженных курсов (все или с указанными ID)."""
+    """Папки загруженных курсов (все или с указанными ID); папки, где есть только план, пропускаются."""
+    return [path for path in find_course_folders(course_ids) if not is_plan_only_dir(path)]
+
+
+def find_course_folders(course_ids: list[int] | None) -> list[Path]:
+    """Папки курсов в архиве, включая те, где есть только план."""
     if not config.COURSES_DIR.is_dir():
         return []
     result = []

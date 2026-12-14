@@ -255,6 +255,13 @@ class NotebookLinkOut(BaseModel):
     download_url: str
 
 
+class PdfLinkOut(BaseModel):
+    """PDF шага, который показывается на странице."""
+
+    name: str
+    url: str
+
+
 class StepOut(BaseModel):
     """Данные шага для отображения (весь HTML санитизирован)."""
 
@@ -278,6 +285,7 @@ class StepOut(BaseModel):
     task_state: TaskStateOut | None
     submissions: list[SubmissionOut]
     notebooks: list[NotebookLinkOut]
+    pdfs: list[PdfLinkOut]
     passed: bool
     local_passed: bool
     stepik_passed: bool

@@ -125,6 +125,36 @@ def build_course_readme(course: dict[str, Any], syllabus: dict[str, Any], summar
     return '\n'.join(lines).rstrip() + '\n'
 
 
+def build_plan_readme(
+    course: dict[str, Any], syllabus: dict[str, Any], authors: list[str], missing_lesson_ids: list[int]
+) -> str:
+    """README.md для backup --plan-only: модули и уроки без ссылок на файлы, закрытые уроки отмечены."""
+    lessons = [lesson for section in syllabus['sections'] for lesson in section['lessons']]
+    open_count = sum(1 for lesson in lessons if lesson['is_open'])
+    lines = [
+        f'# {course.get("title") or course.get("id")}',
+        '',
+        'Сохранён только план курса, уроки не скачаны.',
+        '',
+        f'- Ссылка: https://stepik.org/course/{course.get("id")}',
+        f'- Авторы: {", ".join(authors) or "—"}',
+        f'- Модулей: {len(syllabus["sections"])}, уроков: {len(lessons)}, открытых: {open_count}',
+    ]
+    description = html_to_markdown(course.get('summary') or course.get('description'), StepContext('', '', ''))
+    if description:
+        lines += ['', '## Описание', '', description]
+    lines += ['', '## Оглавление']
+    for section in syllabus['sections']:
+        lines += ['', f'### {section["position"]}. {section["title"]}', '']
+        for lesson in section['lessons']:
+            mark = '' if lesson['is_open'] else ' — закрыт'
+            lines.append(f'- {lesson["title"]}{mark}')
+    if missing_lesson_ids:
+        lines += ['', '## Недоступные уроки', '']
+        lines += [f'- Урок {lesson_id} — API не отдаёт урок' for lesson_id in missing_lesson_ids]
+    return '\n'.join(lines).rstrip() + '\n'
+
+
 def _replace_math(soup: BeautifulSoup) -> None:
     # Stepik размечает формулы как <span class="math-tex">\(...\)</span> или \[...\]
     for span in soup.select('span.math-tex'):

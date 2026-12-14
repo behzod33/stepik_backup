@@ -76,14 +76,14 @@ def test_every_command_is_accepted_by_cli(spec: CommandSpec, tmp_path: Path) -> 
 
 
 def test_every_cli_command_is_on_page() -> None:
-    """На странице есть все команды main.py, кроме serve (сайт уже запущен) и check (синоним catalog)."""
+    """На странице есть все команды main.py, кроме serve, check (синоним catalog) и import-course (нужен путь)."""
     page_commands = {spec.arguments[0] for spec in COMMANDS if spec.script != EXPLORER_SCRIPT}
     choices: set[str] = set()
     for action in main.build_parser()._actions:
         if action.dest == 'command':
             choices = set(action.choices or ())
 
-    assert choices - page_commands == {'serve', 'check'}
+    assert choices - page_commands == {'serve', 'check', 'import-course'}
 
 
 def test_text_starting_with_dash_is_not_option(tmp_path: Path) -> None:

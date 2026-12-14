@@ -73,6 +73,7 @@ DOWNLOAD_PARAMS = (
     CommandParam('yes', 'Подтверждаю большой объём', KIND_FLAG, '--yes'),
     DRY_RUN,
 )
+PLAN_ONLY = CommandParam('plan_only', 'Только план курса', KIND_FLAG, '--plan-only')
 CONFIRM_DOWNLOAD = 'Запустить загрузку? Она может занять много времени и места на диске.'
 CONFIRM_PUSH = 'Отправить на Stepik отметки просмотра? Отменить отправку нельзя.'
 CONFIRM_IMPORT = 'Импортировать прогресс? Более старые записи на сайте будут заменены.'
@@ -89,7 +90,12 @@ COMMANDS = (
     ),
     CommandSpec('info', 'Курс и его копия', MAIN_SCRIPT, ('info',), (REQUIRED_IDS,)),
     CommandSpec(
-        'backup', 'Скачать курсы', MAIN_SCRIPT, ('backup',), (REQUIRED_IDS, *DOWNLOAD_PARAMS), CONFIRM_DOWNLOAD
+        'backup',
+        'Скачать курсы',
+        MAIN_SCRIPT,
+        ('backup',),
+        (REQUIRED_IDS, PLAN_ONLY, *DOWNLOAD_PARAMS),
+        CONFIRM_DOWNLOAD,
     ),
     CommandSpec(
         'backup-all', 'Скачать все курсы', MAIN_SCRIPT, ('backup-all',), (SCOPE, *DOWNLOAD_PARAMS), CONFIRM_DOWNLOAD

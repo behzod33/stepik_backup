@@ -105,6 +105,7 @@ ADVANCED_PARAMS = frozenset(
     ['format', 'submissions', 'retry_unavailable', 'force', 'yes', 'sort', 'desc', 'rebuild_manifest'],
 )
 PARAM_HINTS = {
+    'plan_only': 'Модули и названия уроков, без содержимого. С другими параметрами загрузки не сочетается',
     'force': 'Обычно не нужно: загрузка займёт больше времени и трафика',
     'yes': 'Нужно, если объём больше лимита CONFIRM_DOWNLOAD_GB',
     'video_quality': 'Например, 720. Пусто — качество из настроек',

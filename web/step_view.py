@@ -21,7 +21,7 @@ from web.archive import (
 )
 from web.attempts import build_task_state
 from web.own_tasks import build_task
-from web.render import find_notebook_links, render_step_html
+from web.render import find_notebook_links, find_pdf_links, render_step_html
 from web.schemas import (
     ChoiceOptionOut,
     ChoiceOut,
@@ -29,6 +29,7 @@ from web.schemas import (
     CodeTaskOut,
     CodeTemplateOut,
     NotebookLinkOut,
+    PdfLinkOut,
     StepOut,
     SubmissionOut,
     VideoOut,
@@ -130,6 +131,7 @@ def build_step_view(
         code_draft=store.get_step_text(connection, 'code_drafts', step_id)[0],
         submissions=_build_submissions(progress['submissions']),
         notebooks=[NotebookLinkOut(**link) for link in find_notebook_links(block_data.get('text'), course)],
+        pdfs=[PdfLinkOut(**link) for link in find_pdf_links(block_data.get('text'), course)],
         passed=local_passed or step_id in course.stepik_passed,
         local_passed=local_passed,
         stepik_passed=step_id in course.stepik_passed,

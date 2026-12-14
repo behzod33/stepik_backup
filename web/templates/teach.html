@@ -23,7 +23,7 @@
 <div class="empty"><p>В каталоге нет курсов, которые вы преподаёте. Если такой курс есть на Stepik, обновите каталог и выберите категорию «все».</p><a class="btn" href="/tools?command=catalog">Обновить каталог</a></div>
 {% endif %}
 <h2>Мои курсы на этом сайте</h2>
-<p class="muted">Хранятся только на этом компьютере и не отправляются на Stepik.</p>
+<p class="muted">Хранятся только на этом компьютере и не отправляются на Stepik. Готовую папку с уроками можно добавить в терминале: <code>python main.py import-course ПАПКА</code></p>
 {% if not courses %}<div class="empty">Вы пока не создали ни одного курса.</div>{% endif %}
 <div class="cards">
 {% for c in courses %}

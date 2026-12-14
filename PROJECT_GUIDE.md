@@ -57,6 +57,7 @@ python main.py courses [--scope enrolled|teaching|all] [--sort ...] [--desc]
 python main.py catalog [--scope ...] [--sort group|id|title|category|progress|access|size|last_sync] [--desc]   # синоним: check
 python main.py info --course-id ID
 python main.py backup --course-id ID [--course-id ID ...] [опции]
+python main.py backup --course-id ID [--course-id ID ...] --plan-only [--dry-run]   # только план
 python main.py backup-all [--scope ...] [опции]
 python main.py sync [--course-id ID ...] [--show-output] [опции]
 python main.py status [--course-id ID ...]
@@ -64,6 +65,7 @@ python main.py verify [--course-id ID ...] [--fix] [--rebuild-manifest]
 python main.py serve [--host 127.0.0.1] [--port 8000] [--dev]
 python main.py export-progress [--out файл]
 python main.py import-progress файл
+python main.py import-course ПАПКА [--title "Название"] [--dry-run]   # свой курс из файлов, без Stepik
 python main.py push-progress [--course-id ID ...] [--dry-run]
 
 python stepik_explorer.py                                   # меню
@@ -78,6 +80,13 @@ python stepik_explorer.py plan --course-id ID [--with-lessons [--yes]]
 
 Опции загрузки: `--format json|markdown|both`, `--force`, `--retry-unavailable`, `--no-media`, `--no-video`, `--video-only`,
 `--video-quality <N>[p]|best|worst`, `--submissions`, `--dry-run`, `--yes`.
+
+**Некупленный курс:** `python main.py backup --course-id ID` сохраняет весь план и скачивает уроки, которые Stepik открывает без
+покупки. На сайте остальные уроки подписаны «закрыт на Stepik». После покупки запустите ту же команду: она докачает остальное.
+
+`backup --plan-only` сохраняет в папку курса только `syllabus.json` и `README.md`: модули и названия уроков, закрытые уроки
+отмечены. Уроки и файлы не скачиваются, с остальными опциями загрузки не сочетается. Такой курс не считается скачанным: на сайте
+его нет, `sync` и `verify` его пропускают. Если копия курса уже есть, она не меняется. Обычный `backup` позже дополнит папку.
 
 Коды выхода: `0` успех; `1` часть объектов с ошибками (см. отчёт `logs/report_*.json`); `2` аргументы или конфигурация;
 `3` авторизация; `4` недостаточно места; `5` объём больше `CONFIRM_DOWNLOAD_GB` — нужен `--yes`; `130` прервано.
@@ -150,6 +159,12 @@ courses/<course_id>_<slug>/
 - **загрузить из файла** `.md`, `.txt`, `.html` или `.ipynb`: заголовок `#` станет названием урока, каждый `##` — новым шагом
   (файл `.html` — один шаг). Код не выполняется; картинки добавьте потом в редакторе шага;
 - **скопировать из другого курса**. Картинки и видео останутся в исходном курсе, поэтому не удаляйте его папку.
+
+**Готовый курс из папки**, которого нет на Stepik: `python main.py import-course ПАПКА`. Папки первого уровня станут модулями.
+Файл прямо в модуле — отдельный урок; папка внутри модуля — один урок, а её файлы — шаги. Подходят `.md`, `.txt`, `.html`,
+`.ipynb`, `.pdf`, `.mp4` и `.webm`, порядок — по номерам в именах. PDF открывается прямо на странице шага, но поиск по его тексту
+не работает. Остальные файлы урока (`.zip`, `.csv` и другие) собраны в последнем шаге «Файлы к уроку». Картинки и вложения по относительным
+ссылкам копируются, если лежат внутри папки. Исходные файлы не меняются, их более поздние правки в курс не попадают.
 
 Свои курсы хранятся в `data/my_courses/`, не попадают в Git и не отправляются на Stepik. `export-progress` сохраняет прогресс и
 заметки, но не сами уроки. Кнопка ✕ убирает элемент из курса, его файлы остаются на диске.

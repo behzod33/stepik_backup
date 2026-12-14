@@ -24,7 +24,7 @@
         {% set is_done = lesson.total and lesson.passed == lesson.total %}
         <li class="{% if is_done %}is-done{% elif not lesson.total %}is-closed{% endif %}">
           <span class="lesson-number">{{ section_number }}.{{ loop.index }}</span>
-          {% if lesson.total %}<a href="{{ lesson.url }}">{{ lesson.title }}</a>{% else %}<span>{{ lesson.title }} (нет шагов)</span>{% endif %}
+          {% if lesson.total %}<a href="{{ lesson.url }}">{{ lesson.title }}</a>{% else %}<span>{{ lesson.title }} ({% if summary.is_own %}нет шагов{% else %}закрыт на Stepik{% endif %})</span>{% endif %}
           {% if lesson.total %}<span class="lesson-meta">{% if is_done %}✓ {% endif %}{{ lesson.passed }}/{{ lesson.total }}</span>{% endif %}
         </li>
       {% endfor %}

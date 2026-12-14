@@ -27,6 +27,7 @@ from storage.manifest import (
     FileRecord,
     FileStatus,
     get_file_status,
+    is_plan_only_dir,
     load_manifest,
     new_manifest,
     now_iso,
@@ -48,7 +49,7 @@ def load_or_rebuild_manifest(course_dir: Path, course_id: int, is_dry_run: bool)
     if manifest is not None:
         return manifest
     has_files = course_dir.is_dir() and any(path.name != MANIFEST_NAME for path in course_dir.iterdir())
-    if not has_files:
+    if not has_files or is_plan_only_dir(course_dir):
         return new_manifest(course_id)
     logger.warning('Манифест курса %s отсутствует или повреждён — восстанавливается по файлам', course_id)
     rebuilt = rebuild_manifest(course_dir, course_id)

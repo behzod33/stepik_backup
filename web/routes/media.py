@@ -19,6 +19,9 @@ VTT_MEDIA_TYPE = 'text/vtt; charset=utf-8'
 VTT_HEADER = 'WEBVTT'
 # Запятая перед миллисекундами в отметке времени SRT (00:00:01,000); в WebVTT там точка
 SRT_MILLISECONDS_COMMA = re.compile(r'(?<=\d{2}:\d{2}:\d{2}),(?=\d{3})')
+PDF_SUFFIX = '.pdf'
+# Общий CSP сайта с object-src 'none' может помешать просмотру PDF, встроенному в браузер
+PDF_POLICY = "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"
 CACHE_HEADERS = {'Cache-Control': 'private, max-age=3600'}
 
 
@@ -29,7 +32,9 @@ def get_media(course_id: int, path: str, paths: PathsDep) -> FileResponse:
     target = resolve_media_path(course.course_dir, path)
     if target is None:
         raise HTTPException(NOT_FOUND, 'Файл не найден')
-    return FileResponse(target, headers=CACHE_HEADERS)
+    is_pdf = target.suffix.lower() == PDF_SUFFIX
+    headers = {**CACHE_HEADERS, 'Content-Security-Policy': PDF_POLICY} if is_pdf else CACHE_HEADERS
+    return FileResponse(target, headers=headers)
 
 
 @router.get('/subtitles/{course_id}/{path:path}')
