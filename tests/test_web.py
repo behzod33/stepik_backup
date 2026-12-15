@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from tests import web_fixtures as archive
 from web.app import CONTENT_SECURITY_POLICY, create_app
+from web.render import sanitize_html
 
 FETCH_HEADERS = {'X-Requested-With': 'fetch'}
 HTML_HEADERS = {'Accept': 'text/html'}
@@ -391,3 +392,10 @@ def test_html_404_page_for_browser(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert 'text/html' in response.headers['content-type']
+
+
+def test_step_html_keeps_only_safe_styles() -> None:
+    """Из style остаются выравнивание и обтекание; позиционирование и внешние адреса удаляются."""
+    html = sanitize_html('<h2 style="text-align:center; position:fixed; background:url(https://x.test/a)">Т</h2>')
+    assert 'text-align:center' in html
+    assert 'position' not in html and 'url(' not in html

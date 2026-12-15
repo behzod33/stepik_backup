@@ -207,7 +207,8 @@ Windows: Планировщик задач → «Создать простую �
 
 `requests` — HTTP; `python-dotenv` — `.env`; `fastapi`, `uvicorn`, `jinja2` — сайт; `nh3` — санитизация HTML; `markdownify` —
 HTML → Markdown; `markdown-it-py` — Markdown-ячейки ноутбуков; `tqdm` — прогресс-бар; `beautifulsoup4` — разбор ссылок в HTML
-(ставится вместе с markdownify, см. DECISIONS). Разработка: `pytest`, `httpx`, `ruff`, `mypy`, `types-requests`.
+(ставится вместе с markdownify, см. DECISIONS); `markitdown` — PDF, DOCX, PPTX и XLSX → Markdown (пока не используется в коде,
+см. DECISIONS). Разработка: `pytest`, `httpx`, `ruff`, `mypy`, `types-requests`.
 
 ## 15. Ограничения API
 

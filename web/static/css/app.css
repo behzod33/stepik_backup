@@ -1,7 +1,7 @@
-/* Оформление по образцу Stepik. Меню урока тёмное в обеих темах, шапка и логотип меняются вместе с темой. */
+/* Оформление по образцу Stepik. На странице урока меню и шапка тёмные в обеих темах, на остальных шапка меняется вместе с темой. */
 :root {
   --pin-done: #66cc66; --side: #222222; --side-fg: #ffffff; --side-muted: #a9a9a9; --hero: #2a2b42;
-  --topbar-height: 50px; --side-width: 260px; --radius: 4px; --card-radius: 16px;
+  --topbar-height: 50px; --side-width: 240px; --radius: 4px; --card-radius: 16px;
   --bg: #ffffff; --surface: #f5f6f7; --surface-2: #e9ebee; --card: #ffffff; --fg: #222222; --muted: #62666d; --line: #dfe1e5;
   --accent: #2f6fd6; --green: #2e7d32; --green-hover: #256628; --pin: #8b8f96; --bar: #ffffff; --bar-fg: #222222;
   --ok: #2e7d32; --warn: #9a6700; --bad: #cf222e; --mark: #fff2a8;
@@ -129,6 +129,8 @@ textarea { resize: vertical; }
 .pin.current::after { content: ""; position: absolute; bottom: -7px; border: 5px solid transparent; border-top: 0; border-bottom-color: var(--bar-fg); }
 .pin-note { position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: #ffd54f; }
 
+.lesson-page .topbar { --bar: #222222; --bar-fg: #ffffff; --line: #4e4e4e; --muted: #a9a9a9; --pin: #575757; --logo-filter: none; }
+.lesson-page .pin.current::after { bottom: -8px; border-width: 8px; border-top: 0; }
 .lesson-page .topbar .pins { flex: 1; margin-left: calc(var(--side-width) - 24px - 190px - 16px); padding-left: 32px; }
 .lesson-layout { display: grid; grid-template-columns: var(--side-width) minmax(0, 1fr); }
 .sidebar { position: sticky; top: var(--topbar-height); height: calc(100vh - var(--topbar-height)); overflow-y: auto;
@@ -136,23 +138,30 @@ textarea { resize: vertical; }
 .sidebar-course { display: block; padding: 0 16px; color: inherit; font-weight: 700; text-decoration: none; }
 .sidebar-progress { margin: 8px 16px 0; color: var(--side-muted); font-size: .8rem; }
 .sidebar .bar { margin: 6px 16px 20px; background: #444444; }
-.sidebar-module h2 { margin: 0; padding: 10px 16px; font-size: .9rem; font-weight: 700; }
-.sidebar-lesson { display: flex; justify-content: space-between; gap: 8px; padding: 7px 16px 7px 28px; border-left: 4px solid transparent;
+.sidebar-module h2 { margin: 0; padding: 13px 16px 13px 14px; font-size: .875rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-lesson { display: flex; justify-content: space-between; gap: 8px; padding: 7px 16px 7px 24px; border-left: 4px solid transparent;
   color: var(--side-fg); text-decoration: none; }
 .sidebar-lesson > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.sidebar-lesson:hover { background: #333333; }
 .sidebar-lesson.done { border-left-color: #2f5f34; }
-.sidebar-lesson.current { background: #3a3a3a; border-left-color: var(--pin-done); }
+.sidebar-lesson.current, a.sidebar-lesson.current:hover { position: relative; background: #447744; border-left-color: var(--pin-done); }
+.sidebar-lesson.current::after { content: ""; position: absolute; right: 0; top: 50%; translate: 0 -50%; border: 9px solid transparent; border-left: 0; border-right-color: var(--bg); }
 .sidebar-lesson.closed { color: var(--side-muted); }
 .sidebar-lesson .icon { flex: none; }
 .menu-toggle { display: none; }
 
 .step { min-width: 0; }
-.step-head { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 14px 52px; border-bottom: 1px solid var(--line); }
-.step-head h1 { font-size: 1rem; font-weight: 500; margin: 0; }
-.step-body { max-width: 1126px; padding: 28px 52px 40px; }
-.content { overflow-wrap: anywhere; }
+.step-head { display: flex; justify-content: space-between; gap: 16px; align-items: center; min-height: 60px;
+  padding: 14px max(89px, calc(50% - 511px)); border-bottom: 1px solid var(--line); }
+.step-head h1 { flex: 1; font-size: 1rem; font-weight: 400; margin: 0; }
+.step-body { max-width: 1200px; margin: 0 auto; padding: 48px 89px; }
+.step-foot { background: var(--surface); border-top: 1px solid var(--line); }
+.step-foot .step-body { padding-top: 20px; }
+.content { display: flow-root; overflow-wrap: anywhere; }
+.content img[style*="float"] { margin: 0 16px 8px 0; }
+.content img[style*="right"] { margin: 0 0 8px 16px; }
 .content > :first-child { margin-top: 0; }
+.content h2 { margin: 0 0 1em; font-size: 1.5rem; line-height: 1.3; }
 .content table, .pairs { border-collapse: collapse; display: block; overflow-x: auto; }
 .content td, .content th, .pairs td { border: 1px solid var(--line); padding: 6px 10px; }
 .content blockquote { margin: 1em 0; padding: 2px 16px; border-left: 4px solid var(--pin-done); background: var(--surface); }
@@ -181,10 +190,12 @@ a.sidebar-lesson:hover { background: #333333; }
 .status-correct { color: var(--ok); font-weight: 600; }
 .status-wrong { color: var(--bad); font-weight: 600; }
 .notice { padding: 10px 14px; border-left: 4px solid var(--warn); background: var(--surface); border-radius: var(--radius); }
-.mine { margin: 32px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+.mine { margin: 24px 0 0; padding-top: 16px; border-top: 1px solid var(--line); }
 .done-toggle { font-weight: 600; cursor: pointer; margin-right: 8px; }
 .note-label { display: block; margin: 12px 0 4px; font-weight: 600; }
-.pager { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 24px 0 0; }
+.pager { display: flex; align-items: center; gap: 12px; }
+.pager .btn { padding: 8px 24px; }
+.pager .hint { margin-left: auto; }
 pre .copy { position: absolute; top: 6px; right: 6px; font-size: .75rem; padding: 2px 8px; border-radius: var(--radius);
   border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; opacity: .75; }
 pre .copy:hover, pre .copy:focus { opacity: 1; }

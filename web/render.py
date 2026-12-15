@@ -14,13 +14,15 @@ ALLOWED_TAGS = frozenset(
     ],
 )  # fmt: skip
 ALLOWED_ATTRIBUTES = {
-    '*': {'class', 'title', 'lang', 'dir'},
+    '*': {'class', 'title', 'lang', 'dir', 'style'},
     'a': {'href'},
     'img': {'src', 'alt', 'width', 'height'},
     'td': {'colspan', 'rowspan', 'align'},
     'th': {'colspan', 'rowspan', 'align', 'scope'},
     'ol': {'start', 'type'},
 }
+# Из style остаются только эти свойства: выравнивание и обтекание картинок, как на Stepik
+ALLOWED_STYLES = frozenset(['float', 'text-align'])
 ALLOWED_URL_SCHEMES = frozenset(['http', 'https', 'mailto', 'data'])
 # Содержимое этих тегов удаляется целиком, а не только сам тег
 REMOVED_CONTENT_TAGS = frozenset(['script', 'style'])
@@ -40,6 +42,7 @@ def sanitize_html(html: str) -> str:
         clean_content_tags=set(REMOVED_CONTENT_TAGS),
         attributes={tag: set(names) for tag, names in ALLOWED_ATTRIBUTES.items()},
         url_schemes=set(ALLOWED_URL_SCHEMES),
+        filter_style_properties=set(ALLOWED_STYLES),
         link_rel='noopener noreferrer',
         strip_comments=True,
     )

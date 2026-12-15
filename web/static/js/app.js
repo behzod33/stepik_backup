@@ -134,7 +134,7 @@
   // ---- формулы KaTeX ------------------------------------------------------------
   function renderFormulas(el) {
     if (!window.renderMathInElement) return;
-    // В ноутбуках и своих уроках формулы пишут в $...$, в шагах Stepik — в \( \) и \[ \]
+    // $...$ — в тексте шагов, ноутбуках и своих заданиях; в примерах и решениях $ остаётся обычным символом
     const hasDollar = el.classList.contains("notebook") || el.closest(".dollar-math, .own-task");
     const dollar = hasDollar ? [{ left: "$", right: "$", display: false }] : [];
     window.renderMathInElement(el, {

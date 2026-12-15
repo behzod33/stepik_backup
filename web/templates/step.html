@@ -15,6 +15,7 @@
 </nav>
 {% endblock %}
 {% block content %}
+{% set current = namespace(number='') %}
 <aside class="sidebar" id="sidebar" aria-label="Содержание курса">
   <a class="sidebar-course" href="/course/{{ course.course_id }}">{{ course.title }}</a>
   <p class="sidebar-progress">Пройдено шагов: {{ summary.passed }}/{{ summary.steps }}</p>
@@ -22,9 +23,10 @@
   {% for section in detail.sections %}
   {% set section_number = loop.index %}
   <div class="sidebar-module">
-    <h2>{{ section_number }}&nbsp; {{ section.title }}</h2>
+    <h2 title="{{ section.title }}">{{ section_number }}&nbsp; {{ section.title }}</h2>
     {% for item in section.lessons %}
     {% set number = section_number ~ '.' ~ loop.index %}
+    {% if item.lesson_id == lesson.lesson_id %}{% set current.number = number %}{% endif %}
     {% if item.total %}
     <a class="sidebar-lesson{% if item.lesson_id == lesson.lesson_id %} current{% endif %}{% if item.passed == item.total %} done{% endif %}" href="{{ item.url }}" title="{{ item.title }}" {% if item.lesson_id == lesson.lesson_id %}aria-current="page"{% endif %}><span>{{ number }}&nbsp; {{ item.title }}</span></a>
     {% else %}
@@ -39,10 +41,8 @@
   data-course="{{ step.course_id }}" data-step="{{ step.step_id }}"
   data-prev="{{ step.prev_url or '' }}" data-next="{{ step.next_url or '' }}">
   <header class="step-head">
-    <div>
-      <h1>{{ lesson.title }}</h1>
-      <div class="muted small">Шаг {{ step.position }} из {{ sidebar|length }} · {{ step.type_label }}</div>
-    </div>
+    <h1>{{ current.number }} {{ lesson.title }}</h1>
+    <span class="muted small">Шаг {{ step.position }} из {{ sidebar|length }} · {{ step.type_label }}</span>
     {% if step.is_own %}<a class="small" href="/teach/{{ step.course_id }}/lesson/{{ step.lesson_id }}?step={{ step.step_id }}">Редактировать</a>
     {% else %}<a class="small" href="{{ step.stepik_url }}" rel="noopener noreferrer">Открыть на Stepik ↗</a>{% endif %}
   </header>
@@ -73,7 +73,7 @@
   </section>
   {% endif %}
 
-  <div class="content{% if step.is_own %} dollar-math{% endif %}">{{ step.html|safe }}</div>
+  <div class="content dollar-math">{{ step.html|safe }}</div>
 
   {% for pdf in step.pdfs %}
   <iframe class="pdf-frame" src="{{ pdf.url }}" title="{{ pdf.name }}" loading="lazy"></iframe>
@@ -178,6 +178,15 @@
     {% endfor %}
   </details>
   {% endif %}
+  </div>
+
+  <footer class="step-foot">
+  <div class="step-body">
+  <nav class="pager" aria-label="Переход между шагами">
+    {% if step.next_url %}<a class="btn btn-primary" href="{{ step.next_url }}">Следующий шаг →</a>{% else %}<a class="btn" href="/course/{{ course.course_id }}">К оглавлению</a>{% endif %}
+    {% if step.prev_url %}<a class="btn" href="{{ step.prev_url }}">← Назад</a>{% endif %}
+    <span class="muted small hint">← → для навигации</span>
+  </nav>
 
   <section class="mine">
     <label class="done-toggle"><input type="checkbox" id="passed" {% if step.local_passed %}checked{% endif %}> Пройдено</label>
@@ -188,13 +197,8 @@
     <textarea id="note" rows="3" maxlength="100000" data-api="/api/notes/{{ step.step_id }}" placeholder="Сохраняется автоматически">{{ step.note }}</textarea>
     <span class="small muted" id="save-status" role="status"></span>
   </section>
-
-  <nav class="pager" aria-label="Переход между шагами">
-    {% if step.prev_url %}<a class="btn" href="{{ step.prev_url }}">← Назад</a>{% else %}<span></span>{% endif %}
-    <span class="muted small hint">← → для навигации</span>
-    {% if step.next_url %}<a class="btn btn-primary" href="{{ step.next_url }}">Следующий шаг →</a>{% else %}<a class="btn" href="/course/{{ course.course_id }}">К оглавлению</a>{% endif %}
-  </nav>
   </div>
+  </footer>
 </article>
 {% endblock %}
 {% block scripts %}{% if step.code and step.code.python_template is not none and is_python_enabled %}<script src="/static/js/python.js"></script>{% endif %}{% endblock %}
